@@ -105,9 +105,17 @@ export const SilhouetteView: React.FC<SilhouetteViewProps> = ({ runResult }) => 
 
         <div style={{ height: '260px', width: '100%' }}>
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={clusterChartData} margin={{ top: 20, right: 30, left: 20, bottom: 20 }}>
-              <XAxis dataKey="cluster" stroke="#64748b" />
-              <YAxis domain={[-0.2, 1]} stroke="#64748b" />
+            <BarChart data={clusterChartData} margin={{ top: 20, right: 30, left: 20, bottom: 24 }}>
+              <XAxis
+                dataKey="cluster"
+                stroke="#64748b"
+                label={{ value: 'X-Axis: Cluster', position: 'insideBottom', offset: -14, fill: '#94a3b8', fontSize: 11 }}
+              />
+              <YAxis
+                domain={[-0.2, 1]}
+                stroke="#64748b"
+                label={{ value: 'Y-Axis: Silhouette Score', angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 11 }}
+              />
               <Tooltip
                 contentStyle={{ background: '#0f172a', borderColor: '#334155', borderRadius: '8px', color: '#fff' }}
                 formatter={(val: any) => [val, 'Silhouette Score']}

@@ -45,6 +45,11 @@ export const PCA3DView: React.FC<PCA3DViewProps> = ({
           <ThreeScatterPlot
             data={pca.projectedData}
             features={['PC1', 'PC2', 'PC3']}
+            axisDisplayLabels={[
+              `PC1 (${(ev1 * 100).toFixed(1)}%)`,
+              `PC2 (${(ev2 * 100).toFixed(1)}%)`,
+              `PC3 (${(ev3 * 100).toFixed(1)}%)`,
+            ]}
             currentSnapshot={pcaRunResult.finalIteration}
             allSnapshots={pcaRunResult.iterations}
             currentIteration={pcaRunResult.totalIterations}

@@ -33,6 +33,7 @@ export const ThreeDExplorerView: React.FC<ThreeDExplorerViewProps> = ({
   const [showDistanceRays, setShowDistanceRays] = useState(true);
   const [showHulls, setShowHulls] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
+  const [showAxes, setShowAxes] = useState(true);
   const [pointSize, setPointSize] = useState(1.6);
 
   return (
@@ -62,6 +63,7 @@ export const ThreeDExplorerView: React.FC<ThreeDExplorerViewProps> = ({
             { label: 'Distance Rays', active: showDistanceRays, toggle: () => setShowDistanceRays(!showDistanceRays) },
             { label: 'Cluster Hulls', active: showHulls, toggle: () => setShowHulls(!showHulls) },
             { label: '3D Floor Grid', active: showGrid, toggle: () => setShowGrid(!showGrid) },
+            { label: '3D Axes', active: showAxes, toggle: () => setShowAxes(!showAxes) },
           ].map((l) => (
             <button
               key={l.label}
@@ -159,6 +161,7 @@ export const ThreeDExplorerView: React.FC<ThreeDExplorerViewProps> = ({
           ref={plotRef}
           data={data}
           features={features}
+          showAxes={showAxes}
           currentSnapshot={currentSnapshot}
           allSnapshots={runResult.iterations}
           currentIteration={currentIteration}

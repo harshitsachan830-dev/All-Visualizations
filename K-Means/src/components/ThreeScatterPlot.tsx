@@ -11,6 +11,7 @@ import {
 export interface ThreeScatterPlotProps {
   data: Record<string, number>[];
   features: [string, string, string]; // [X, Y, Z]
+  axisDisplayLabels?: [string, string, string];
   currentSnapshot?: IterationSnapshot;
   allSnapshots?: IterationSnapshot[];
   currentIteration: number;
@@ -23,6 +24,7 @@ export interface ThreeScatterPlotProps {
   showDistanceRays?: boolean;
   showHulls?: boolean;
   showGrid?: boolean;
+  showAxes?: boolean;
   pointSize?: number;
   height?: string | number;
   defaultAutoRotate?: boolean;
@@ -39,6 +41,7 @@ export const ThreeScatterPlot = forwardRef<ThreeScatterPlotRef, ThreeScatterPlot
   {
     data,
     features,
+    axisDisplayLabels,
     currentSnapshot,
     allSnapshots = [],
     currentIteration,
@@ -51,6 +54,7 @@ export const ThreeScatterPlot = forwardRef<ThreeScatterPlotRef, ThreeScatterPlot
     showDistanceRays = true,
     showHulls = false,
     showGrid = true,
+    showAxes = true,
     pointSize = 1.6,
     height = '100%',
     defaultAutoRotate = false,
@@ -72,7 +76,19 @@ export const ThreeScatterPlot = forwardRef<ThreeScatterPlotRef, ThreeScatterPlot
   const raysGroupRef = useRef<THREE.Group>(new THREE.Group());
   const hullsGroupRef = useRef<THREE.Group>(new THREE.Group());
   const queryGroupRef = useRef<THREE.Group>(new THREE.Group());
+  const axesGroupRef = useRef<THREE.Group>(new THREE.Group());
   const gridHelperRef = useRef<THREE.GridHelper | null>(null);
+  const xLabelRef = useRef<HTMLDivElement>(null);
+  const yLabelRef = useRef<HTMLDivElement>(null);
+  const zLabelRef = useRef<HTMLDivElement>(null);
+  const showAxesRef = useRef(showAxes);
+
+  const resolvedAxisLabels: [string, string, string] = axisDisplayLabels ?? features;
+
+  useEffect(() => {
+    showAxesRef.current = showAxes;
+    axesGroupRef.current.visible = showAxes;
+  }, [showAxes]);
 
   const [hoveredPoint, setHoveredPoint] = useState<{
     id: number;
@@ -189,6 +205,66 @@ export const ThreeScatterPlot = forwardRef<ThreeScatterPlotRef, ThreeScatterPlot
     scene.add(raysGroupRef.current);
     scene.add(hullsGroupRef.current);
     scene.add(queryGroupRef.current);
+    scene.add(axesGroupRef.current);
+
+    // Build 3D X, Y, Z axes with colored lines and arrowhead cones
+    const axesGroup = axesGroupRef.current;
+    axesGroup.clear();
+    const axisLength = 44;
+    const axisSpecs: Array<{
+      dir: [number, number, number];
+      color: number;
+      rotAxis?: 'x' | 'z';
+      rotAngle?: number;
+    }> = [
+      { dir: [1, 0, 0], color: 0xef4444, rotAxis: 'z', rotAngle: -Math.PI / 2 },
+      { dir: [0, 1, 0], color: 0x22c55e },
+      { dir: [0, 0, 1], color: 0x3b82f6, rotAxis: 'x', rotAngle: Math.PI / 2 },
+    ];
+
+    axisSpecs.forEach(({ dir, color, rotAxis, rotAngle }) => {
+      const lineGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-axisLength * 0.85 * dir[0], -axisLength * 0.85 * dir[1], -axisLength * 0.85 * dir[2]),
+        new THREE.Vector3(axisLength * dir[0], axisLength * dir[1], axisLength * dir[2]),
+      ]);
+      const lineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.75 });
+      axesGroup.add(new THREE.Line(lineGeo, lineMat));
+
+      const coneGeo = new THREE.ConeGeometry(1.4, 4.2, 12);
+      const coneMat = new THREE.MeshBasicMaterial({ color });
+      const cone = new THREE.Mesh(coneGeo, coneMat);
+      cone.position.set(axisLength * dir[0], axisLength * dir[1], axisLength * dir[2]);
+      if (rotAxis === 'z' && rotAngle !== undefined) cone.rotation.z = rotAngle;
+      if (rotAxis === 'x' && rotAngle !== undefined) cone.rotation.x = rotAngle;
+      axesGroup.add(cone);
+    });
+    axesGroup.visible = showAxesRef.current;
+
+    const axisTipVectors = [
+      new THREE.Vector3(axisLength + 5, 0, 0),
+      new THREE.Vector3(0, axisLength + 5, 0),
+      new THREE.Vector3(0, 0, axisLength + 5),
+    ];
+    const projectedVec = new THREE.Vector3();
+
+    const updateAxisLabelPosition = (el: HTMLDivElement | null, worldPos: THREE.Vector3) => {
+      if (!el || !rendererRef.current || !cameraRef.current) return;
+      if (!showAxesRef.current) {
+        el.style.display = 'none';
+        return;
+      }
+      projectedVec.copy(worldPos).project(cameraRef.current);
+      if (projectedVec.z > 1) {
+        el.style.display = 'none';
+        return;
+      }
+      const w = rendererRef.current.domElement.clientWidth;
+      const h = rendererRef.current.domElement.clientHeight;
+      const sx = (projectedVec.x * 0.5 + 0.5) * w;
+      const sy = (-projectedVec.y * 0.5 + 0.5) * h;
+      el.style.display = 'block';
+      el.style.transform = `translate(-50%, -50%) translate(${sx}px, ${sy}px)`;
+    };
 
     // Render loop
     const animate = () => {
@@ -200,6 +276,9 @@ export const ThreeScatterPlot = forwardRef<ThreeScatterPlotRef, ThreeScatterPlot
       }
       if (rendererRef.current && sceneRef.current && cameraRef.current) {
         rendererRef.current.render(sceneRef.current, cameraRef.current);
+        updateAxisLabelPosition(xLabelRef.current, axisTipVectors[0]);
+        updateAxisLabelPosition(yLabelRef.current, axisTipVectors[1]);
+        updateAxisLabelPosition(zLabelRef.current, axisTipVectors[2]);
       }
     };
     animate();
@@ -577,27 +656,103 @@ export const ThreeScatterPlot = forwardRef<ThreeScatterPlotRef, ThreeScatterPlot
         style={{ width: '100%', height: '100%', cursor: 'grab' }}
       />
 
-      {/* Axis Badges overlay */}
+      {/* Floating 3D Axis Tip Labels */}
+      <div
+        ref={xLabelRef}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          display: 'none',
+          pointerEvents: 'none',
+          background: 'rgba(127, 29, 29, 0.85)',
+          color: '#fecaca',
+          border: '1px solid rgba(239, 68, 68, 0.7)',
+          padding: '2px 8px',
+          borderRadius: '6px',
+          fontSize: '10px',
+          fontWeight: 600,
+          whiteSpace: 'nowrap',
+          backdropFilter: 'blur(4px)',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
+          zIndex: 10,
+        }}
+      >
+        {resolvedAxisLabels[0]} [X-Axis]
+      </div>
+      <div
+        ref={yLabelRef}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          display: 'none',
+          pointerEvents: 'none',
+          background: 'rgba(20, 83, 45, 0.85)',
+          color: '#bbf7d0',
+          border: '1px solid rgba(34, 197, 94, 0.7)',
+          padding: '2px 8px',
+          borderRadius: '6px',
+          fontSize: '10px',
+          fontWeight: 600,
+          whiteSpace: 'nowrap',
+          backdropFilter: 'blur(4px)',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
+          zIndex: 10,
+        }}
+      >
+        {resolvedAxisLabels[1]} [Y-Axis]
+      </div>
+      <div
+        ref={zLabelRef}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          display: 'none',
+          pointerEvents: 'none',
+          background: 'rgba(30, 58, 138, 0.85)',
+          color: '#bfdbfe',
+          border: '1px solid rgba(59, 130, 246, 0.7)',
+          padding: '2px 8px',
+          borderRadius: '6px',
+          fontSize: '10px',
+          fontWeight: 600,
+          whiteSpace: 'nowrap',
+          backdropFilter: 'blur(4px)',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.45)',
+          zIndex: 10,
+        }}
+      >
+        {resolvedAxisLabels[2]} [Z-Axis]
+      </div>
+
+      {/* PCA-style Axis Legend Pills */}
       <div
         style={{
           position: 'absolute',
           bottom: '12px',
           left: '12px',
           display: 'flex',
+          flexWrap: 'wrap',
           gap: '8px',
           fontSize: '11px',
           fontFamily: 'monospace',
           pointerEvents: 'none',
+          zIndex: 12,
         }}
       >
-        <span style={{ background: 'rgba(239, 68, 68, 0.2)', color: '#f87171', padding: '3px 8px', borderRadius: '4px', border: '1px solid rgba(239,68,68,0.4)' }}>
-          X: {features[0]}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(15, 23, 42, 0.88)', color: '#f87171', padding: '4px 10px', borderRadius: '6px', border: '1px solid rgba(239,68,68,0.45)', backdropFilter: 'blur(6px)' }}>
+          <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#ef4444' }} />
+          X-Axis: {resolvedAxisLabels[0]}
         </span>
-        <span style={{ background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', padding: '3px 8px', borderRadius: '4px', border: '1px solid rgba(34,197,94,0.4)' }}>
-          Y: {features[1]}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(15, 23, 42, 0.88)', color: '#4ade80', padding: '4px 10px', borderRadius: '6px', border: '1px solid rgba(34,197,94,0.45)', backdropFilter: 'blur(6px)' }}>
+          <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#22c55e' }} />
+          Y-Axis: {resolvedAxisLabels[1]}
         </span>
-        <span style={{ background: 'rgba(59, 130, 246, 0.2)', color: '#60a5fa', padding: '3px 8px', borderRadius: '4px', border: '1px solid rgba(59,130,246,0.4)' }}>
-          Z: {features[2]}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(15, 23, 42, 0.88)', color: '#60a5fa', padding: '4px 10px', borderRadius: '6px', border: '1px solid rgba(59,130,246,0.45)', backdropFilter: 'blur(6px)' }}>
+          <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#3b82f6' }} />
+          Z-Axis: {resolvedAxisLabels[2]}
         </span>
       </div>
 

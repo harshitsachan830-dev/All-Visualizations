@@ -126,9 +126,17 @@ export const ClusterAnalysisView: React.FC<ClusterAnalysisViewProps> = ({
 
           <div style={{ height: '240px', width: '100%' }}>
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={clusterStats}>
-                <XAxis dataKey="id" stroke="#64748b" tickFormatter={(id) => `Cluster ${id}`} />
-                <YAxis stroke="#64748b" />
+              <BarChart data={clusterStats} margin={{ top: 10, right: 20, left: 10, bottom: 20 }}>
+                <XAxis
+                  dataKey="id"
+                  stroke="#64748b"
+                  tickFormatter={(id) => `Cluster ${id}`}
+                  label={{ value: 'X-Axis: Cluster', position: 'insideBottom', offset: -12, fill: '#94a3b8', fontSize: 11 }}
+                />
+                <YAxis
+                  stroke="#64748b"
+                  label={{ value: 'Y-Axis: Points', angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 11 }}
+                />
                 <Tooltip
                   contentStyle={{ background: '#0f172a', borderColor: '#334155', borderRadius: '8px', color: '#fff' }}
                   formatter={(val: any) => [`${val} points`, 'Count']}

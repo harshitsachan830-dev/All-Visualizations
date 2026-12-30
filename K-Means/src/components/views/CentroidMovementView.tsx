@@ -121,10 +121,19 @@ export const CentroidMovementView: React.FC<CentroidMovementViewProps> = ({
 
           <div style={{ height: '200px', width: '100%' }}>
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={movementChartData}>
+              <LineChart data={movementChartData} margin={{ top: 10, right: 20, left: 10, bottom: 20 }}>
                 <CartesianGrid stroke="#1e293b" strokeDasharray="3 3" />
-                <XAxis dataKey="iteration" stroke="#64748b" fontSize={11} />
-                <YAxis stroke="#64748b" fontSize={11} />
+                <XAxis
+                  dataKey="iteration"
+                  stroke="#64748b"
+                  fontSize={11}
+                  label={{ value: 'X-Axis: Iteration', position: 'insideBottom', offset: -12, fill: '#94a3b8', fontSize: 11 }}
+                />
+                <YAxis
+                  stroke="#64748b"
+                  fontSize={11}
+                  label={{ value: 'Y-Axis: Shift (Δμ)', angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 11 }}
+                />
                 <Tooltip
                   contentStyle={{ background: '#0f172a', borderColor: '#334155', borderRadius: '8px', fontSize: '12px', color: '#fff' }}
                 />

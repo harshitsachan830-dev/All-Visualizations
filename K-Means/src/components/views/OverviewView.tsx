@@ -435,11 +435,23 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </span>
               <span style={{ fontSize: '10px', color: '#7c3aed' }}>View Page →</span>
             </div>
-            <div style={{ height: '100px', width: '100%' }}>
+            <div style={{ height: '120px', width: '100%' }}>
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={elbowData}>
-                  <XAxis dataKey="k" stroke="#475569" fontSize={10} tickLine={false} />
-                  <YAxis hide domain={['dataMin', 'dataMax']} />
+                <LineChart data={elbowData} margin={{ top: 6, right: 10, left: 6, bottom: 14 }}>
+                  <XAxis
+                    dataKey="k"
+                    stroke="#475569"
+                    fontSize={10}
+                    tickLine={false}
+                    label={{ value: 'X-Axis: K', position: 'insideBottom', offset: -10, fill: '#94a3b8', fontSize: 10 }}
+                  />
+                  <YAxis
+                    stroke="#475569"
+                    fontSize={9}
+                    width={38}
+                    domain={['dataMin', 'dataMax']}
+                    label={{ value: 'Y: WCSS', angle: -90, position: 'insideLeft', offset: 2, fill: '#94a3b8', fontSize: 9 }}
+                  />
                   <Tooltip
                     contentStyle={{ background: '#0f172a', borderColor: '#334155', borderRadius: '6px', fontSize: '11px' }}
                     labelFormatter={(k) => `K = ${k}`}
@@ -475,7 +487,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </span>
               <span style={{ fontSize: '10px', color: '#7c3aed' }}>View Page →</span>
             </div>
-            <div style={{ height: '90px', width: '100%' }}>
+            <div style={{ height: '115px', width: '100%' }}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={Object.entries(runResult.silhouette.clusterScores).map(([cid, score]) => ({
@@ -484,9 +496,23 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     score,
                   }))}
                   layout="vertical"
+                  margin={{ top: 4, right: 10, left: 10, bottom: 16 }}
                 >
-                  <XAxis type="number" domain={[-0.2, 1]} hide />
-                  <YAxis type="category" dataKey="cluster" stroke="#94a3b8" fontSize={10} width={28} />
+                  <XAxis
+                    type="number"
+                    domain={[-0.2, 1]}
+                    stroke="#475569"
+                    fontSize={9}
+                    label={{ value: 'X-Axis: Silhouette Score', position: 'insideBottom', offset: -10, fill: '#94a3b8', fontSize: 10 }}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="cluster"
+                    stroke="#94a3b8"
+                    fontSize={10}
+                    width={42}
+                    label={{ value: 'Y', angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 9 }}
+                  />
                   <Tooltip
                     contentStyle={{ background: '#0f172a', borderColor: '#334155', borderRadius: '6px', fontSize: '11px' }}
                     formatter={(val: any) => [val, 'Silhouette']}
