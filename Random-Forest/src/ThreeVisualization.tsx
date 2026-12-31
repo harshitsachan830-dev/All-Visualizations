@@ -9,19 +9,59 @@ type Props = {
   axes?: number[]; selectedClass?: number; selectedId?: number;
   treeIndex?: number; dark?: boolean; compact?: boolean;
   regressionForest?: TrainedRegressionForest;
+  targetName?: string;
 };
 
 const PALETTE = ["#2378df", "#20a665", "#f17b13", "#9258d6", "#e44848", "#11a9ad"];
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 
+const AXIS_DIRECTIONS = [
+  new THREE.Vector3(1, 0, 0),
+  new THREE.Vector3(0, 1, 0),
+  new THREE.Vector3(0, 0, 1),
+] as const;
+
+function addPlotAxes(scene: THREE.Scene, halfHeight: number, tree: boolean, dark: boolean) {
+  const origin = new THREE.Vector3(-2, tree ? halfHeight : -halfHeight, -2);
+
+  return AXIS_DIRECTIONS.map((direction, index) => {
+    const axis = direction.clone();
+    if (tree && index === 1) axis.negate();
+    const length = index === 1 ? halfHeight * 2 : 4;
+    const material = new THREE.MeshBasicMaterial({ color: dark ? 0xb9cbe2 : 0x506783 });
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, length - .18, 8), material);
+    shaft.quaternion.setFromUnitVectors(AXIS_DIRECTIONS[1], axis);
+    shaft.position.copy(origin).addScaledVector(axis, (length - .18) / 2);
+
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(.075, .22, 12), material);
+    tip.quaternion.copy(shaft.quaternion);
+    tip.position.copy(origin).addScaledVector(axis, length - .07);
+    scene.add(shaft, tip);
+
+    return origin.clone().addScaledVector(axis, length + .18);
+  });
+}
+
 /** Real WebGL feature-space and tree plots. Drag to orbit; wheel/pinch to zoom. */
-export function ThreeVisualization({ rows, names, labels, forest, regressionForest, mode = "scatter", axes = [0, 1, 2], selectedClass = 0, selectedId, treeIndex = 0, dark = false, compact = false }: Props) {
+export function ThreeVisualization({ rows, names, labels, forest, regressionForest, targetName, mode = "scatter", axes = [0, 1, 2], selectedClass = 0, selectedId, treeIndex = 0, dark = false, compact = false }: Props) {
   const host = useRef<HTMLDivElement>(null);
+  const axisMarkers = useRef<Array<HTMLSpanElement | null>>([]);
   const resetRef = useRef<() => void>(() => {});
   const zoomRef = useRef<(direction: number) => void>(() => {});
   const xi = clamp(axes[0] ?? 0, 0, Math.max(0, names.length - 1));
   const yi = clamp(axes[1] ?? Math.min(1, names.length - 1), 0, Math.max(0, names.length - 1));
   const zi = Math.max(0, axes[2] ?? Math.min(2, names.length - 1));
+
+  const scatter = mode === "scatter" || mode === "regression-scatter";
+  const axisNames = [
+    mode === "importance" ? "Feature column" : mode === "tree" ? "Branch position" : names[xi] ?? "Feature 1",
+    mode === "tree" ? "Tree depth" : mode === "importance" ? "Impurity importance" :
+      scatter ? names[yi] ?? "Feature 2" : mode === "regression-surface" ? targetName ?? "Predicted target" :
+      mode === "vote" || mode === "pdp" ? `${labels[selectedClass] ?? "Class"} vote share` :
+      mode === "trees" ? "Tree agreement" : "Predicted class",
+    mode === "tree" ? "Branch spread" : mode === "importance" ? "Feature row" :
+      scatter ? names[zi] ?? "Sample index" : names[yi] ?? "Feature 2",
+  ];
 
   useEffect(() => {
     const element = host.current;
@@ -53,9 +93,11 @@ export function ThreeVisualization({ rows, names, labels, forest, regressionFore
     scene.add(new THREE.HemisphereLight(dark ? 0xc5d8ff : 0xffffff, dark ? 0x223047 : 0x667085, 2.1));
     const key = new THREE.DirectionalLight(0xffffff, 2.4); key.position.set(5, 8, 7); scene.add(key);
     const grid = new THREE.GridHelper(4, 10, dark ? 0x52627c : 0x8293aa, dark ? 0x35445c : 0xd5deec);
-    grid.position.y = -1.55; scene.add(grid);
-    const box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(4, 3.2, 4)), new THREE.LineBasicMaterial({ color: dark ? 0x64748b : 0x8393a8, transparent: true, opacity: 0.55 }));
-    box.position.y = 0; scene.add(box);
+    const halfHeight = scatter ? 1.8 : 1.6;
+    grid.position.y = scatter ? -halfHeight : -1.55; scene.add(grid);
+    const box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(4, halfHeight * 2, 4)), new THREE.LineBasicMaterial({ color: dark ? 0x64748b : 0x8393a8, transparent: true, opacity: 0.55 }));
+    scene.add(box);
+    const axisTips = addPlotAxes(scene, halfHeight, mode === "tree", dark);
 
     const featureRange = (index: number): [number, number] => {
       const values = rows.map(r => r.features[index] ?? 0);
@@ -83,6 +125,8 @@ export function ThreeVisualization({ rows, names, labels, forest, regressionFore
     } else if (mode === "tree") {
       const root = regressionForest?.trees[treeIndex] ?? regressionForest?.trees[0] ?? forest.trees[treeIndex] ?? forest.trees[0];
       if (root) {
+        const treeFeatureIndexes = regressionForest?.featureIndexes ?? forest.featureIndexes;
+        const indexes = treeFeatureIndexes[treeIndex] ?? treeFeatureIndexes[0];
         type Item = { node: TreeNode; path: string; depth: number; x: number; z: number };
         const items: Item[] = [];
         const countLeaves = (n: TreeNode): number => n.left || n.right ? (n.left ? countLeaves(n.left) : 0) + (n.right ? countLeaves(n.right) : 0) : 1;
@@ -116,7 +160,7 @@ export function ThreeVisualization({ rows, names, labels, forest, regressionFore
           const leafColor = regressionValue === null ? PALETTE[klass % PALETTE.length]! : new THREE.Color().setHSL(.68 - .65 * clamp(regressionValue / Math.max(1, ...rows.map(row => Number(row.label))), 0, 1), .82, .48);
           const material = new THREE.MeshStandardMaterial({ color: leaf ? leafColor : (dark ? 0x7986ff : 0x6857ed), roughness: .4, metalness: .08, emissive: leaf ? 0x000000 : 0x171044, emissiveIntensity: .12 });
           const mesh = new THREE.Mesh(sphere, material);
-          mesh.position.set(item.x, 1.35 - item.depth * .62, item.z); mesh.userData = { path: item.path, rule: leaf ? (regressionValue === null ? labels[klass] ?? `Class ${klass + 1}` : `Predicted ${regressionValue.toFixed(2)}`) : `${names[item.node.splitColumn ?? 0] ?? "Feature"} ≤ ${(item.node.splitValue ?? 0).toFixed(2)}`, samples: item.node.numberSamples ?? 0 };
+          mesh.position.set(item.x, 1.35 - item.depth * .62, item.z); mesh.userData = { path: item.path, rule: leaf ? (regressionValue === null ? labels[klass] ?? `Class ${klass + 1}` : `Predicted ${regressionValue.toFixed(2)}`) : `${names[indexes[item.node.splitColumn ?? 0]] ?? "Feature"} ≤ ${(item.node.splitValue ?? 0).toFixed(2)}`, samples: item.node.numberSamples ?? 0 };
           scene.add(mesh);
         }
         // Node positions and branch geometry are real 3D; orbit and zoom reveal dense levels.
@@ -199,16 +243,51 @@ export function ThreeVisualization({ rows, names, labels, forest, regressionFore
     renderer.domElement.addEventListener("pointermove", onPointerMove);
     renderer.domElement.addEventListener("pointerleave", () => { tooltip.hidden = true; });
     let frame = 0;
-    const render = () => { frame = requestAnimationFrame(render); controls.update(); renderer.render(scene, camera); };
+    const projected = new THREE.Vector3();
+    const render = () => {
+      frame = requestAnimationFrame(render);
+      controls.update();
+      renderer.render(scene, camera);
+
+      const canvasWidth = renderer.domElement.clientWidth;
+      const canvasHeight = renderer.domElement.clientHeight;
+      axisTips.forEach((tip, index) => {
+        const marker = axisMarkers.current[index];
+        if (!marker) return;
+        projected.copy(tip).project(camera);
+        const x = (projected.x + 1) * canvasWidth / 2;
+        const y = (1 - projected.y) * canvasHeight / 2;
+        marker.hidden = projected.z < -1 || projected.z > 1 ||
+          x < 12 || y < 12 || x > canvasWidth - 12 || y > canvasHeight - 12;
+        if (!marker.hidden) {
+          const inset = marker.offsetWidth / 2 + 4;
+          const labelX = clamp(x, inset, canvasWidth - inset);
+          marker.style.transform = `translate(${labelX}px, ${y}px) translate(-50%, -50%)`;
+        }
+      });
+    };
     render();
     const resize = new ResizeObserver(() => { const w = Math.max(240, element.clientWidth), h = Math.max(240, element.clientHeight); camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h); });
     resize.observe(element);
     return () => { cancelAnimationFrame(frame); resize.disconnect(); controls.dispose(); renderer.domElement.removeEventListener("pointermove", onPointerMove); tooltip.remove(); scene.traverse(obj => { if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) { obj.geometry.dispose(); const mat = obj.material; if (Array.isArray(mat)) mat.forEach(m => m.dispose()); else mat.dispose(); } }); renderer.dispose(); renderer.domElement.remove(); };
-  }, [rows, names, labels, forest, regressionForest, mode, xi, yi, zi, selectedClass, selectedId, treeIndex, dark]);
+  }, [rows, names, labels, forest, regressionForest, mode, scatter, xi, yi, zi, selectedClass, selectedId, treeIndex, dark]);
 
   return <div className={`three-plot ${compact ? "is-compact" : ""}`} ref={host}>
     <div className="three-toolbar"><button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => zoomRef.current(-1)}>−</button><button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => zoomRef.current(1)}>+</button><button type="button" onClick={() => resetRef.current()}>Fit / reset</button></div>
     <div className="three-hint">Drag to rotate · scroll or buttons to zoom</div>
-    <div className="three-axis-labels"><span>{mode === "importance" ? "X · Feature index" : mode === "tree" ? "X · Branch position" : `X · ${names[xi] ?? "Feature 1"}`}</span><span>Y · {mode === "tree" ? "Tree depth" : mode === "importance" ? "Impurity importance" : mode === "scatter" ? names[yi] ?? "Feature 2" : mode === "regression-scatter" ? "Feature" : mode === "regression-surface" ? "Predicted target" : mode === "vote" || mode === "pdp" ? `${labels[selectedClass] ?? "Class"} vote share` : mode === "trees" ? "Tree agreement" : "Predicted class"}</span><span>Z · {mode === "tree" ? "Branch spread" : mode === "importance" ? "Features" : mode === "scatter" || mode === "regression-scatter" ? names[zi] ?? "Sample index" : names[yi] ?? "Feature 2"}</span></div>
+    {axisNames.map((name, index) => (
+      <span
+        key={index}
+        ref={node => { axisMarkers.current[index] = node; }}
+        className="three-axis-marker"
+        aria-hidden="true"
+        hidden
+      >
+        {name}
+      </span>
+    ))}
+    <div className="three-axis-labels">
+      {axisNames.map((name, index) => <span key={index}>{name}</span>)}
+    </div>
   </div>;
 }

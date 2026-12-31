@@ -3,6 +3,13 @@ import Papa from "papaparse";
 import gardenCsv from "./data/garden-bed.csv?raw";
 import greenhouseCsv from "./data/greenhouse-trials.csv?raw";
 
+import healthCsv from "./data/greenhouse-health.csv?raw";
+import healthUrl from "./data/greenhouse-health.csv?url";
+import healthModel from "./data/greenhouse-health.forest.json?raw";
+import energyCsv from "./data/home-energy.csv?raw";
+import energyUrl from "./data/home-energy.csv?url";
+import energyModel from "./data/home-energy.forest.json?raw";
+
 export type ClassLabel = string;
 export type Flower = {
   id: number;
@@ -19,6 +26,7 @@ export type FlowerDataset = {
   targetName: string;
   problemType?: "classification" | "regression";
   flowers: Flower[];
+  pretrained?: { snapshot: string; csvUrl: string };
   dataQuality?: {
     sourceRows: number;
     missingRows: number;
@@ -50,7 +58,6 @@ type ForestEngine = {
   predictionValues: (features: number[][]) => {
     get: (row: number, column: number) => number;
   };
-  featureImportance: () => number[];
   estimators: Array<{ root: TreeNode }>;
   indexes: number[][];
   oobResults?: Array<{ true: number; all: number[]; predicted: number }>;
@@ -59,9 +66,9 @@ type ForestEngine = {
 type RegressionEngine = {
   train: (features:number[][], values:number[])=>void;
   predict: (features:number[][])=>number[];
-  featureImportance: ()=>number[];
   estimators: Array<{root:TreeNode}>;
   indexes:number[][];
+  predictionValues: (features: number[][]) => { getRow: (index: number) => number[] };
 };
 
 export type TrainedForest = {
@@ -77,6 +84,7 @@ export type TrainedForest = {
 
 export type TrainedRegressionForest = {
   trees: TreeNode[];
+  featureIndexes: number[][];
   importance: number[];
   predict: (row:Flower)=>number;
   predictEach: (row:Flower)=>number[];
@@ -185,17 +193,72 @@ export function makeDatasetFromRows(
   };
 }
 
-export function trainRegressionForest(treeCount:number, depth:number|null, seed:number, flowers:Flower[], minSamples=3, maxFeatures=Math.max(1,Math.floor(Math.sqrt(flowers[0]?.features.length??1))), gainThreshold=.01):TrainedRegressionForest {
-  const training=getTrainingFlowers(flowers);
-  const engine=new RandomForestRegression({nEstimators:treeCount,maxFeatures:Math.max(1,Math.min(training[0]?.features.length??1,maxFeatures)),replacement:false,useSampleBagging:true,noOOB:true,seed,selectionMethod:"mean",treeOptions:{maxDepth:depth??Infinity,minNumSamples:minSamples,gainThreshold}}) as unknown as RegressionEngine;
+export const DEMO_SETTINGS = { treeCount: 50, maxDepth: null as number | null, minSamples: 3, maxFeatures: 2, gainThreshold: .01, seed: 42 };
+
+function makeDemo(id: string, name: string, description: string, csv: string, csvUrl: string, snapshot: string, problemType: "classification" | "regression"): FlowerDataset {
+  const parsed = Papa.parse<string[]>(csv, { skipEmptyLines: true });
+  if (parsed.errors.length) throw new Error(`Could not parse ${name}.`);
+  const [headers, ...data] = parsed.data;
+  const rows = data.map((row, id) => ({ id, features: row.slice(0, -1).map(Number), label: row.at(-1)! }));
+  const labels = problemType === "classification" ? [...new Set(rows.map(row => row.label))].sort() : [];
+  const dataset = makeDatasetFromRows(id, name, description, headers.slice(0, -1), labels, headers.at(-1)!, rows, undefined, problemType);
+  return { ...dataset, pretrained: { snapshot, csvUrl } };
+}
+
+function normalizeImportance(values: number[]) {
+  const total = values.reduce((sum, value) => sum + value, 0);
+  return total ? values.map(value => value / total) : values;
+}
+
+function classificationImportance(trees: TreeNode[], indexes: number[][], featureCount: number) {
+  const values = Array<number>(featureCount).fill(0);
+  trees.forEach((root, index) => {
+    function visit(node: TreeNode) {
+      if (!node.left || !node.right || node.splitColumn === undefined) return;
+      const feature = indexes[index][node.splitColumn];
+      values[feature] += Math.max(0, node.gain ?? 0) * (node.numberSamples ?? 0);
+      visit(node.left);
+      visit(node.right);
+    }
+    visit(root);
+  });
+  return normalizeImportance(values);
+}
+
+function regressionImportance(engine: RegressionEngine, rows: Flower[]) {
+  const values = Array<number>(rows[0]?.features.length ?? 0).fill(0);
+  const mean = (group: Flower[]) => group.reduce((sum, row) => sum + Number(row.label), 0) / group.length;
+  engine.estimators.forEach(({ root }, index) => {
+    function visit(node: TreeNode, group: Flower[]) {
+      if (!node.left || !node.right || node.splitColumn === undefined || node.splitValue === undefined || group.length < 2) return;
+      const feature = engine.indexes[index][node.splitColumn];
+      const left: Flower[] = [], right: Flower[] = [];
+      for (const row of group) (row.features[feature] < node.splitValue ? left : right).push(row);
+      if (left.length && right.length) {
+        values[feature] += left.length * right.length / group.length * (mean(left) - mean(right)) ** 2;
+      }
+      visit(node.left, left);
+      visit(node.right, right);
+    }
+    visit(root, rows);
+  });
+  return normalizeImportance(values);
+}
+
+export function trainRegressionForest(treeCount:number, depth:number|null, seed:number, flowers:Flower[], minSamples=3, maxFeatures=Math.max(1,Math.floor(Math.sqrt(flowers[0]?.features.length??1))), gainThreshold=.01, snapshot?: string):TrainedRegressionForest {
+  const training=getTrainingFlowers(flowers, "regression");
+  const saved = snapshot ? JSON.parse(snapshot) as {
+    model: Parameters<typeof RandomForestRegression.load>[0] & { baseModel: { estimators: { root: TreeNode }[] } };
+  } : null;
+  const engine=(saved ? RandomForestRegression.load(saved.model) : new RandomForestRegression({nEstimators:treeCount,maxFeatures:Math.max(1,Math.min(training[0]?.features.length??1,maxFeatures)),replacement:false,useSampleBagging:true,noOOB:true,seed,selectionMethod:"mean",treeOptions:{maxDepth:depth??Infinity,minNumSamples:minSamples,gainThreshold}})) as unknown as RegressionEngine;
   const value=(row:Flower)=>Number(row.label);
-  engine.train(training.map(getFeatures),training.map(value));
-  const predictEach=(row:Flower)=>engine.predict([getFeatures(row)]);
-  return {trees:engine.estimators.map(estimator=>estimator.root),importance:engine.featureImportance(),predict:row=>engine.predict([getFeatures(row)])[0]??0,predictEach};
+  if (!saved) engine.train(training.map(getFeatures),training.map(value));
+  const predictEach=(row:Flower)=>engine.predictionValues([getFeatures(row)]).getRow(0);
+  return {trees:(saved?.model.baseModel.estimators ?? engine.estimators).map(estimator=>estimator.root),featureIndexes:engine.indexes,importance:regressionImportance(engine, training),predict:row=>engine.predict([getFeatures(row)])[0]??0,predictEach};
 }
 
 export function evaluateRegression(forest:TrainedRegressionForest, flowers:Flower[]):RegressionMetrics {
-  const test=getTestFlowers(flowers), actual=test.map(row=>Number(row.label)), predicted=test.map(row=>forest.predict(row));
+  const test=getTestFlowers(flowers, "regression"), actual=test.map(row=>Number(row.label)), predicted=test.map(row=>forest.predict(row));
   const mae=actual.length?actual.reduce((sum,value,index)=>sum+Math.abs(value-(predicted[index]??0)),0)/actual.length:0;
   const mse=actual.length?actual.reduce((sum,value,index)=>sum+(value-(predicted[index]??0))**2,0)/actual.length:0;
   const mean=actual.length?actual.reduce((sum,value)=>sum+value,0)/actual.length:0;
@@ -203,14 +266,19 @@ export function evaluateRegression(forest:TrainedRegressionForest, flowers:Flowe
   return {mae,rmse:Math.sqrt(mse),r2:total?1-actual.reduce((sum,value,index)=>sum+(value-(predicted[index]??0))**2,0)/total:0,sampleCount:test.length,actual,predicted};
 }
 
-export const FLOWER_DATASETS: FlowerDataset[] = [...BUNDLED_DATASETS];
+export const FLOWER_DATASETS: FlowerDataset[] = [
+  makeDemo("greenhouse-health", "Greenhouse health · classification", "Synthetic greenhouse conditions and three plant health classes.", healthCsv, healthUrl, healthModel, "classification"),
+  makeDemo("home-energy", "Home energy · regression", "Synthetic monthly home energy consumption across varied conditions.", energyCsv, energyUrl, energyModel, "regression"),
+  ...BUNDLED_DATASETS,
+];
 
-function heldOutIds(flowers: Flower[]) {
+function heldOutIds(flowers: Flower[], problemType: "classification" | "regression") {
   const byClass = new Map<string, Flower[]>();
   for (const flower of flowers) {
-    const group = byClass.get(flower.label) ?? [];
+    const key = problemType === "regression" ? "" : flower.label;
+    const group = byClass.get(key) ?? [];
     group.push(flower);
-    byClass.set(flower.label, group);
+    byClass.set(key, group);
   }
   const selected = new Set<number>();
   for (const group of byClass.values()) {
@@ -223,13 +291,13 @@ function heldOutIds(flowers: Flower[]) {
   return selected;
 }
 
-export function getTrainingFlowers(flowers: Flower[]) {
-  const testIds = heldOutIds(flowers);
+export function getTrainingFlowers(flowers: Flower[], problemType: "classification" | "regression" = "classification") {
+  const testIds = heldOutIds(flowers, problemType);
   return flowers.filter((flower) => !testIds.has(flower.id));
 }
 
-export function getTestFlowers(flowers: Flower[]) {
-  const testIds = heldOutIds(flowers);
+export function getTestFlowers(flowers: Flower[], problemType: "classification" | "regression" = "classification") {
+  const testIds = heldOutIds(flowers, problemType);
   return flowers.filter((flower) => testIds.has(flower.id));
 }
 
@@ -246,6 +314,7 @@ export function trainForest(
   minSamples = 3,
   maxFeatures = Math.max(1, Math.floor(Math.sqrt(flowers[0]?.features.length ?? 1))),
   gainThreshold = 0.01,
+  snapshot?: string,
 ): TrainedForest {
   const trainingFlowers = getTrainingFlowers(flowers);
   const makeEngine = (noOOB: boolean) => new RandomForestClassifier({
@@ -264,14 +333,24 @@ export function trainForest(
   const encode = (label: ClassLabel) => classLabels.indexOf(label);
   const decode = (value: number) => classLabels[Math.round(value)] ?? classLabels[0];
 
-  let engine = makeEngine(false);
-  try {
-    engine.train(trainingFlowers.map(getFeatures), trainingFlowers.map((flower) => encode(flower.label)));
-  } catch {
-    // ml-random-forest can fail while summarizing OOB votes when very few trees
-    // leave a sample with no votes. Keep the fitted forest usable without OOB.
-    engine = makeEngine(true);
-    engine.train(trainingFlowers.map(getFeatures), trainingFlowers.map((flower) => encode(flower.label)));
+  const saved = snapshot ? JSON.parse(snapshot) as {
+    model: Parameters<typeof RandomForestClassifier.load>[0] & { baseModel: { estimators: { root: TreeNode }[] } };
+    oobResults: ForestEngine["oobResults"];
+  } : null;
+  let engine: ForestEngine;
+  if (saved) {
+    engine = RandomForestClassifier.load(saved.model) as unknown as ForestEngine;
+  } else {
+    engine = makeEngine(false);
+    const features = trainingFlowers.map(getFeatures);
+    const targets = trainingFlowers.map((flower) => encode(flower.label));
+    try {
+      engine.train(features, targets);
+    } catch {
+      // Very small forests can leave some training rows without out-of-bag votes.
+      engine = makeEngine(true);
+      engine.train(features, targets);
+    }
   }
 
   function predictEach(flower: Flower) {
@@ -281,7 +360,7 @@ export function trainForest(
     );
   }
 
-  const oobRows = engine.oobResults ?? [];
+  const oobRows = saved?.oobResults ?? engine.oobResults ?? [];
   const oobErrorByTree = Array.from({ length: treeCount }, (_, treeIndex) => {
     const eligible = oobRows.filter((row) => row.all.length > treeIndex);
     if (!eligible.length) return 0;
@@ -298,10 +377,11 @@ export function trainForest(
     ? 1 - finalOobRows.filter((row) => row.predicted !== row.true).length / finalOobRows.length
     : null;
 
+  const trees = (saved?.model.baseModel.estimators ?? engine.estimators).map(estimator => estimator.root);
   return {
-    trees: engine.estimators.map((estimator) => estimator.root),
+    trees,
     featureIndexes: engine.indexes,
-    importance: engine.featureImportance(),
+    importance: classificationImportance(trees, engine.indexes, flowers[0]?.features.length ?? 0),
     predict: (flower) => decode(engine.predict([getFeatures(flower)])[0]),
     predictEach,
     predictTree: (treeIndex, flower) => {

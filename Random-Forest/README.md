@@ -12,6 +12,13 @@ A visual-first Random Forest classification app. Explore forest votes, fitted de
 - Adjust forest size, maximum tree depth, minimum leaf samples, and random seed.
 - Export model settings and evaluation results as a CSV report.
 
+## Pre-trained demo datasets
+
+- **Greenhouse health** contains 210 synthetic rows and three plant health classes.
+- **Home energy** contains 220 synthetic rows and predicts monthly energy use in kWh.
+
+Each demo includes four numeric features and a saved 50-tree forest trained with seed 42. The dashboard evaluates the model on reserved rows. Select a demo to load its saved forest, or use **Download demo CSV** to get the source data. Applying different forest settings trains a new model in the browser.
+
 ## Run locally
 
 ```sh
