@@ -81,6 +81,7 @@ def health():
 
 
 PRETRAINED_CACHE: dict[str, Any] = {}
+PRETRAINED_LOCK = Lock()
 
 
 def _resolve_sample_path(filename: str) -> Optional[str]:
@@ -103,6 +104,11 @@ def get_pretrained_result():
     Also populates MODEL_STATE so dynamic 3D surfaces and What-If predictions work
     immediately without requiring the user to manually train first.
     """
+    with PRETRAINED_LOCK:
+        return _load_pretrained_result()
+
+
+def _load_pretrained_result():
     if PRETRAINED_CACHE.get("result") is not None and MODEL_STATE["model"] is not None:
         return PRETRAINED_CACHE["result"]
 
@@ -235,7 +241,7 @@ def calculate_feature_interactions(model, X, feature_names, max_samples=100):
     try:
         X_sample = X.iloc[:max_samples]
         values = model.get_booster().predict(
-            xgb.DMatrix(X_sample), pred_interactions=True, strict_shape=True
+            xgb.DMatrix(X_sample, nthread=1), pred_interactions=True, strict_shape=True
         )
         # Axes are samples, output groups, and the two feature axes.
         # The last row and column represent the bias term.
@@ -629,7 +635,7 @@ def train_model(
     try:
         explain_rows = X_test.iloc[:80]
         contributions = model.get_booster().predict(
-            xgb.DMatrix(explain_rows), pred_contribs=True, strict_shape=True
+            xgb.DMatrix(explain_rows, nthread=1), pred_contribs=True, strict_shape=True
         )
         class_idx = 1 if contributions.shape[1] > 1 else 0
         shap_arr = contributions[:, class_idx, :-1]
