@@ -1,5 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import "./App.css";
+import "./studio.css";
+import { PanelLeft, Sun, Moon } from "lucide-react";
 import { parseCsvContent } from "./services/csvParser";
 
 import {
@@ -27,7 +29,7 @@ import TheorySection from "./features/TheorySection";
 export default function App() {
   // Theme State with localStorage persistence
   const [theme, setTheme] = useState(() => {
-    return localStorage.getItem("modelmind_theme") || "dark";
+    return localStorage.getItem("modelmind_theme") || "light";
   });
 
   useEffect(() => {
@@ -39,8 +41,22 @@ export default function App() {
     setTheme((prev) => (prev === "dark" ? "light" : "dark"));
   }
 
-  // Navigation State
-  const [activeTab, setActiveTab] = useState("dataset");
+  // Navigation State — open directly into 3D Studio
+  const [activeTab, setActiveTab] = useState("studio3d");
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+  const datasetEdited = useRef(false);
+
+  function navigate(id) {
+    setActiveTab(id);
+    window.scrollTo(0, 0);
+  }
+
+  function changeSetup(setter, value) {
+    datasetEdited.current = true;
+    setter(value);
+    setResult(null);
+    setPredictionHistory([]);
+  }
 
   // Dataset State
   const [file, setFile] = useState(null);
@@ -83,6 +99,7 @@ export default function App() {
         const parsed = parseCsvContent(csvText, "employee_attrition_demo.csv");
         const blob = new Blob([csvText], { type: "text/csv" });
         const syntheticFile = new File([blob], "employee_attrition_demo.csv", { type: "text/csv" });
+        if (datasetEdited.current) return;
         setFile(syntheticFile);
         setPreview(parsed);
         setTarget("attrition");
@@ -94,6 +111,7 @@ export default function App() {
       // Auto-load pre-trained model result so all visualizations work immediately
       try {
         const pretrained = await fetchPretrainedResult();
+        if (datasetEdited.current) return;
         setResult(pretrained);
         if (pretrained.task) setTask(pretrained.task);
         if (pretrained.target) setTarget(pretrained.target);
@@ -156,57 +174,38 @@ export default function App() {
   }
 
   const navItems = [
-    { id: "dataset", step: "1", label: "Dataset Explorer", icon: "▤", subtitle: "Schema & Inspection" },
-    { id: "training", step: "2", label: "Training & Hyperparams", icon: "⚙", subtitle: "Fitting & Metric Cards" },
-    { id: "studio3d", step: "3", label: "3D Visualizations Studio", icon: "◈", subtitle: "12 Spatial Topologies" },
-    { id: "studio2d", step: "4", label: "2D Visualizations Studio", icon: "▦", subtitle: "16 Diagnostic Charts" },
-    { id: "explain", step: "5", label: "Explainability Studio", icon: "◉", subtitle: "SHAP & Feature Attribution" },
-    { id: "whatif", step: "6", label: "What-If Simulator", icon: "⇲", subtitle: "Real-time Scenario Testing" },
-    { id: "benchmark", step: "7", label: "Model Benchmark", icon: "⇄", subtitle: "XGBoost vs RF vs DT" },
-    { id: "reports", step: "8", label: "Reports & Data Export", icon: "▣", subtitle: "CSV & Diagnostic Logs" },
-    { id: "theory", step: "9", label: "XGBoost Theory & Guide", icon: "📖", subtitle: "Architecture & Visuals Guide" },
+    { id: "dataset", label: "Dataset", icon: "▤" },
+    { id: "training", label: "Training", icon: "⚙" },
+    { id: "studio3d", label: "3D studio", icon: "◇" },
+    { id: "studio2d", label: "2D studio", icon: "▦" },
+    { id: "explain", label: "Explain predictions", icon: "◉" },
+    { id: "whatif", label: "What-if analysis", icon: "↘" },
+    { id: "benchmark", label: "Compare models", icon: "⇄" },
+    { id: "reports", label: "Reports & export", icon: "▣" },
+    { id: "theory", label: "XGBoost guide", icon: "≡" },
   ];
 
   return (
-    <div className="app-shell">
-      {/* Sidebar Navigation */}
-      <aside className="sidebar">
+    <div className={`app-shell xgb-studio ${sidebarHidden ? "rail-hidden" : ""}`}>
+      <aside className="sidebar" id="studio-navigation">
         <div className="brand">
-          <div className="brand-icon">M</div>
-          <div>
-            <h2>ModelMind</h2>
-            <span>XGBOOST VISUALIZATION STUDIO</span>
-          </div>
+          <div className="brand-icon" aria-hidden="true">M</div>
+          <div><h2>ModelMind</h2><span>XGBoost Studio</span></div>
         </div>
 
-        <div className="nav-label">SYSTEMATIC WORKFLOW</div>
-        <nav className="nav-list">
-          {navItems.map((item) => {
-            const isCompleted =
-              (item.id === "dataset" && preview) ||
-              (item.id === "training" && result) ||
-              (result && ["studio3d", "studio2d", "explain", "whatif", "benchmark", "reports"].includes(item.id)) ||
-              (item.id === "theory");
-
-            return (
-              <button
-                key={item.id}
-                className={`nav-item ${activeTab === item.id ? "selected" : ""}`}
-                onClick={() => setActiveTab(item.id)}
-              >
-                <span className="step-num">{item.step}</span>
-                <span className="nav-symbol">{item.icon}</span>
-                <div className="nav-text-block">
-                  <strong>{item.label}</strong>
-                  <span className="nav-sub">{item.subtitle}</span>
-                </div>
-                {isCompleted && <span className="nav-check">✓</span>}
+        <nav className="nav-list" aria-label="Studio views">
+          {navItems.map((item, index) => (
+            <div key={item.id} className="studio-nav-group">
+              {[0, 2, 7].includes(index) && <div className="nav-label">{index === 0 ? "Build" : index === 2 ? "Analyze" : "Resources"}</div>}
+              <button className={`nav-item ${activeTab === item.id ? "selected" : ""}`}
+                aria-current={activeTab === item.id ? "page" : undefined} onClick={() => navigate(item.id)}>
+                <span className="nav-symbol" aria-hidden="true">{item.icon}</span>
+                <span>{item.label}</span>
               </button>
-            );
-          })}
+            </div>
+          ))}
         </nav>
 
-        {/* Sidebar Model Status Footer */}
         <div className="sidebar-bottom">
           <div className={`status-dot ${result ? "dot-trained" : "dot-idle"}`} />
           <div className="sidebar-status-meta">
@@ -226,9 +225,14 @@ export default function App() {
       <main className="main-area">
         {/* Top Header Bar */}
         <header className="topbar">
-          <div className="breadcrumb">
-            ModelMind Studio <span>/</span>{" "}
-            <strong>{navItems.find((n) => n.id === activeTab)?.label}</strong>
+          <div className="studio-location">
+            <button className="studio-icon-button rail-toggle" aria-label={sidebarHidden ? "Show navigation" : "Hide navigation"}
+              aria-expanded={!sidebarHidden} aria-controls="studio-navigation"
+              onClick={() => setSidebarHidden((hidden) => !hidden)}><PanelLeft size={18} /></button>
+            <div className="breadcrumb">XGBoost <span>/</span> <strong>{navItems.find((n) => n.id === activeTab)?.label}</strong></div>
+            <select className="studio-mobile-nav" aria-label="Studio view" value={activeTab} onChange={(event) => navigate(event.target.value)}>
+              {navItems.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+            </select>
           </div>
 
           <div className="top-actions">
@@ -249,24 +253,11 @@ export default function App() {
               API: {backendHealth.connected ? "Connected" : "Offline"}
             </button>
 
-            {/* Light / Dark Mode Toggle Button */}
-            <button
-              className="theme-toggle-btn"
-              onClick={toggleTheme}
-              title={`Switch to ${theme === "dark" ? "Light" : "Dark"} Mode`}
-              aria-label="Toggle Color Theme"
-            >
-              <span className="theme-toggle-track">
-                <span className="theme-toggle-thumb">
-                  {theme === "dark" ? "🌙" : "☀️"}
-                </span>
-              </span>
-              <span className="theme-toggle-text">
-                {theme === "dark" ? "Dark Mode" : "Light Mode"}
-              </span>
+            <button className="studio-icon-button" onClick={toggleTheme}
+              aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+              title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}>
+              {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
             </button>
-
-            <div className="avatar">MM</div>
           </div>
         </header>
 
@@ -283,19 +274,20 @@ export default function App() {
           {activeTab === "dataset" && (
             <DatasetExplorer
               file={file}
-              setFile={setFile}
+              setFile={(value) => changeSetup(setFile, value)}
               preview={preview}
               setPreview={setPreview}
               target={target}
-              setTarget={setTarget}
+              setTarget={(value) => changeSetup(setTarget, value)}
               task={task}
-              setTask={setTask}
+              setTask={(value) => changeSetup(setTask, value)}
               imputationStrategy={imputationStrategy}
-              setImputationStrategy={setImputationStrategy}
+              setImputationStrategy={(value) => changeSetup(setImputationStrategy, value)}
               error={error}
               setError={setError}
               sampleDatasets={sampleDatasets}
-              onProceedToTraining={() => setActiveTab("training")}
+              onProceedToTraining={() => navigate("training")}
+              onOpenStudio={result ? () => navigate("studio3d") : undefined}
             />
           )}
 
@@ -361,13 +353,7 @@ export default function App() {
           )}
         </div>
 
-        {/* Footer */}
-        <footer>
-          <span>MODELMIND</span> • XGBoost Visualization & Explainability Platform
-          <span className="footer-right">
-            Based on ModelMind Visualization Project Plan Specification • 2D & 3D Analytics
-          </span>
-        </footer>
+
       </main>
     </div>
   );

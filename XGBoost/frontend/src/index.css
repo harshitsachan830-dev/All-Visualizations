@@ -2,19 +2,19 @@
   font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   line-height: 1.5;
   font-weight: 400;
-  color-scheme: dark;
-  color: #f3f0fa;
-  background-color: #080911;
+  color-scheme: light;
+  color: #171717;
+  background-color: #FAFAF9;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-[data-theme="light"] {
-  color-scheme: light;
-  color: #1e293b;
-  background-color: #f4f6fb;
+[data-theme="dark"] {
+  color-scheme: dark;
+  color: #F3F4F6;
+  background-color: #111214;
 }
 
 *, *::before, *::after {
@@ -26,14 +26,16 @@ html, body {
   padding: 0;
   width: 100%;
   min-height: 100vh;
-  background-color: #080911;
+  background-color: #FAFAF9;
+  color: #171717;
   overflow-x: hidden;
-  transition: background-color 0.3s ease, color 0.3s ease;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-[data-theme="light"] body {
-  background-color: #f4f6fb;
-  color: #1e293b;
+[data-theme="dark"] html,
+[data-theme="dark"] body {
+  background-color: #111214;
+  color: #F3F4F6;
 }
 
 #root {

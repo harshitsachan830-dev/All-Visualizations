@@ -80,9 +80,55 @@ def health():
     }
 
 
+PRETRAINED_CACHE: dict[str, Any] = {}
+
+
+def _resolve_sample_path(filename: str) -> Optional[str]:
+    candidates = [
+        os.path.join(os.path.dirname(__file__), "samples", filename),
+        os.path.join(os.path.dirname(__file__), "..", "samples", filename),
+        os.path.join(os.getcwd(), "samples", filename),
+        os.path.join(os.getcwd(), "..", "samples", filename),
+        filename,
+    ]
+    for cand in candidates:
+        if os.path.exists(cand):
+            return cand
+    return None
+
+
 @app.get("/pretrained")
-def get_pretrained_result():
-    """Return a pre-trained model result JSON so the UI loads instantly without needing to train."""
+async def get_pretrained_result():
+    """Return a full-schema pre-trained model result using the default demo CSV.
+    Also populates MODEL_STATE so dynamic 3D surfaces and What-If predictions work
+    immediately without requiring the user to manually train first.
+    """
+    if PRETRAINED_CACHE.get("result") is not None and MODEL_STATE["model"] is not None:
+        return PRETRAINED_CACHE["result"]
+
+    sample_path = _resolve_sample_path("employee_attrition_demo.csv")
+    if sample_path:
+        try:
+            with open(sample_path, "rb") as f:
+                raw_bytes = f.read()
+            upload = UploadFile(filename="employee_attrition_demo.csv", file=io.BytesIO(raw_bytes))
+            result = await train_model(
+                file=upload,
+                target="attrition",
+                task="classification",
+                imputation_strategy="median",
+                n_estimators=150,
+                max_depth=5,
+                learning_rate=0.05,
+                subsample=1.0,
+                colsample_bytree=1.0,
+            )
+            PRETRAINED_CACHE["result"] = result
+            return result
+        except Exception as exc:
+            print(f"[pretrained] Live pretrain failed, falling back to JSON: {exc}")
+
+    # Fallback: normalize legacy JSON keys if present
     candidates = [
         os.path.join(os.path.dirname(__file__), "pretrained_result.json"),
         os.path.join(os.path.dirname(__file__), "..", "backend", "pretrained_result.json"),
@@ -93,7 +139,12 @@ def get_pretrained_result():
     for path in candidates:
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+            if "features" not in data and "feature_names" in data:
+                data["features"] = data["feature_names"]
+            if "prediction_surface" not in data and "surface" in data:
+                data["prediction_surface"] = data["surface"]
+            return data
     raise HTTPException(404, "Pre-trained result not found. Please train a model first.")
 
 

@@ -16,6 +16,7 @@ export default function DatasetExplorer({
   error,
   setError,
   onProceedToTraining,
+  onOpenStudio,
   sampleDatasets = [],
 }) {
   const [loadingSample, setLoadingSample] = useState(false);
@@ -29,6 +30,10 @@ export default function DatasetExplorer({
     if (!selected) return;
     setError("");
 
+    if (selected.size > 30 * 1024 * 1024) {
+      setError("Choose a CSV smaller than 30 MB.");
+      return;
+    }
     if (!selected.name.toLowerCase().endsWith(".csv")) {
       setError("Please select a standard CSV file.");
       return;
@@ -39,6 +44,8 @@ export default function DatasetExplorer({
       const parsed = parseCsvContent(text, selected.name);
       setFile(selected);
       setPreview(parsed);
+      setPage(0);
+      setTableSearch("");
       setTarget(parsed.defaultTarget);
       setTask(parsed.suggestedTask);
     } catch (err) {
@@ -57,6 +64,8 @@ export default function DatasetExplorer({
 
       setFile(syntheticFile);
       setPreview(parsed);
+      setPage(0);
+      setTableSearch("");
       setTarget(parsed.defaultTarget);
       setTask(parsed.suggestedTask);
     } catch (err) {
@@ -78,75 +87,50 @@ export default function DatasetExplorer({
   const currentRows = filteredRows.slice(page * pageSize, (page + 1) * pageSize);
 
   return (
-    <div className="section-container">
-      <div className="section-intro">
+    <div className="section-container dataset-workspace">
+      <div className="dataset-hero">
         <div>
-          <span className="eyebrow">STEP 1 · DATA INGESTION & AUDIT</span>
-          <h2>Dataset Explorer & Schema Inspector</h2>
-          <p>
-            Upload your dataset or choose from preloaded benchmarks. Review feature statistics, missing value rates, and select the prediction target.
-          </p>
+          <span className="dataset-kicker">Data workspace</span>
+          <h2>Dataset explorer</h2>
+          <p>Inspect your data, choose what to predict, and explore the fitted model.</p>
         </div>
-        {preview && (
-          <button className="primary-button" onClick={onProceedToTraining}>
-            Configure & Train Model →
+        {preview && <div className="dataset-hero-actions">
+          {onOpenStudio && <button type="button" className="primary-button" onClick={onOpenStudio}>Explore 3D model →</button>}
+          <button type="button" className={onOpenStudio ? "studio-secondary" : "primary-button"} onClick={onProceedToTraining}>
+            {onOpenStudio ? "Training settings" : "Configure training →"}
           </button>
-        )}
+        </div>}
       </div>
 
-      {/* Preloaded Sample Datasets Bar */}
-      <div className="sample-datasets-card">
-        <div className="sample-header">
-          <div>
-            <strong>Quick-Load Benchmark Datasets</strong>
-            <span>One-click testing without manual CSV downloads</span>
-          </div>
-          {loadingSample && <span className="loading-badge">Loading dataset...</span>}
-        </div>
-        <div className="sample-grid">
-          {sampleDatasets.map((s) => (
-            <button
-              key={s.id}
-              className={`sample-button ${preview?.defaultTarget === s.target ? "active-sample" : ""}`}
-              onClick={() => handleLoadSample(s.id)}
-              disabled={loadingSample}
-            >
-              <div className="sample-title">
-                <span className="sample-dot" />
-                <strong>{s.name}</strong>
-              </div>
-              <span className="sample-desc">{s.description}</span>
-              <div className="sample-tags">
-                <span className={`tag-pill ${s.task}`}>{s.task.toUpperCase()}</span>
-                <span className="target-pill">Target: {s.target}</span>
-              </div>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Upload Zone & Dataset Config Grid */}
       <div className="data-config-grid">
-        <div className="upload-dropzone">
-          <input
-            type="file"
-            id="csv-file-input"
-            accept=".csv"
-            onChange={handleFileInput}
-            style={{ display: "none" }}
-          />
-          <label htmlFor="csv-file-input" className="dropzone-label">
-            <div className="dropzone-icon">⇪</div>
-            <strong>{file ? file.name : "Select or Drop a CSV File"}</strong>
-            <span>Maximum size 30 MB · Standard comma-separated format</span>
-            <span className="browse-btn">Browse Files</span>
+        <section className="dataset-source" aria-labelledby="dataset-source-title">
+          <div><h3 id="dataset-source-title">Data source</h3><p>Use a sample or upload a CSV up to 30 MB.</p></div>
+          <label className="dataset-sample">
+            Sample dataset
+            <select aria-label="Sample dataset" value="" disabled={loadingSample || !sampleDatasets.length}
+              onChange={(event) => { if (event.target.value) void handleLoadSample(event.target.value); }}>
+              <option value="" disabled>{loadingSample ? "Loading sample…" : "Choose a sample"}</option>
+              {sampleDatasets.map((sample) => <option key={sample.id} value={sample.id}>{sample.name}</option>)}
+            </select>
           </label>
-        </div>
+          <div className="dataset-file">
+            <div><span>{file ? "Active file" : "Your data"}</span><strong>{file?.name || "No CSV selected"}</strong></div>
+            <label className="studio-secondary dataset-upload">
+              Upload CSV
+              <input type="file" aria-label="Upload CSV" accept=".csv,text/csv" onChange={(event) => { void handleFileInput(event); event.target.value = ""; }} />
+            </label>
+          </div>
+          {preview && <div className="dataset-summary">
+            <div><span>Rows</span><strong>{preview.rowCount.toLocaleString()}</strong></div>
+            <div><span>Columns</span><strong>{preview.columns.length}</strong></div>
+            <div><span>Missing cells</span><strong>{preview.missingCells.toLocaleString()}</strong></div>
+          </div>}
+        </section>
 
         {preview && (
           <div className="target-config-card">
-            <h3>Target & Objective Specification</h3>
-            <p>Declare your modeling target and confirm the learning task.</p>
+            <h3>Prediction setup</h3>
+            <p>Choose the column the model should predict.</p>
 
             <div className="control-row">
               <label>Target Column (Y)</label>
@@ -229,55 +213,12 @@ export default function DatasetExplorer({
               </div>
             </div>
 
-            <div className="target-summary-pill">
-              Selected Target: <strong>{target}</strong> · Task:{" "}
-              <strong style={{ color: task === "regression" ? "#38bdf8" : "#ec4899" }}>
-                {task.toUpperCase()}
-              </strong> · Imputation:{" "}
-              <strong style={{ color: "#a855f7" }}>
-                {imputationStrategy.toUpperCase()}
-              </strong>
-            </div>
           </div>
         )}
       </div>
 
-      {/* Dataset Summary Cards */}
       {preview && (
         <>
-          <div className="stats-row">
-            <div className="stat-card">
-              <span className="stat-label">TOTAL ROWS</span>
-              <h3>{preview.rowCount.toLocaleString()}</h3>
-              <span className="stat-sub">Valid records parsed</span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-label">TOTAL COLUMNS</span>
-              <h3>{preview.columns.length}</h3>
-              <span className="stat-sub">
-                {preview.profiles.filter((p) => p.type === "Numeric").length} Numeric ·{" "}
-                {preview.profiles.filter((p) => p.type === "Categorical").length} Categorical
-              </span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-label">MISSING CELLS</span>
-              <h3 style={{ color: preview.missingCells > 0 ? "#facc15" : "#4ade80" }}>
-                {preview.missingCells.toLocaleString()}
-              </h3>
-              <span className="stat-sub">
-                {preview.missingCells > 0
-                  ? "Will be automatically imputed"
-                  : "Complete dataset with zero nulls"}
-              </span>
-            </div>
-            <div className="stat-card">
-              <span className="stat-label">DATASET MEMORY</span>
-              <h3>~{(preview.rowCount * preview.columns.length * 8 / 1024).toFixed(1)} KB</h3>
-              <span className="stat-sub">Estimated in-memory footprint</span>
-            </div>
-          </div>
-
-          {/* Column Profile Table */}
           <div className="table-card">
             <div className="table-card-header">
               <div>
@@ -311,7 +252,7 @@ export default function DatasetExplorer({
                       </td>
                       <td>{p.missing}</td>
                       <td>
-                        <span style={{ color: Number(p.missingPct) > 10 ? "#f87171" : "#a3e635" }}>
+                        <span className={Number(p.missingPct) > 10 ? "missing-pct missing-high" : "missing-pct missing-ok"}>
                           {p.missingPct}%
                         </span>
                       </td>

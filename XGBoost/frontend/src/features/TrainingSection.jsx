@@ -209,14 +209,14 @@ export default function TrainingSection({
             </div>
             <div className="summary-item">
               <span>Imputation Strategy:</span>
-              <strong style={{ color: "#a855f7" }}>
+              <strong style={{ color: "var(--primary)" }}>
                 {result?.imputation?.strategy ? result.imputation.strategy.toUpperCase() : imputationStrategy.toUpperCase()}
               </strong>
             </div>
             {result?.imputation && (
               <div className="summary-item">
                 <span>Imputed Null Cells:</span>
-                <strong style={{ color: result.imputation.total_nulls > 0 ? "#facc15" : "#4ade80" }}>
+                <strong style={{ color: result.imputation.total_nulls > 0 ? "var(--warning)" : "var(--success)" }}>
                   {result.imputation.total_nulls} missing cells filled
                 </strong>
               </div>

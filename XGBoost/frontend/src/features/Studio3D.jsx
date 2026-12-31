@@ -2,10 +2,19 @@ import { useState, useMemo, useEffect } from "react";
 import Plot from "react-plotly.js";
 import { fetchDynamicSurface } from "../services/api";
 
+const MODELMIND_ORANGE_SCALE = [
+  [0, "#F5E6D3"],
+  [0.35, "#FDBA74"],
+  [0.72, "#F97316"],
+  [1, "#C2410C"],
+];
+
 export default function Studio3D({ result, task, theme }) {
   const [active3DTab, setActive3DTab] = useState("surface");
-  const [colorscale, setColorscale] = useState("Viridis");
+  const [colorscale, setColorscale] = useState("ModelMindOrange");
   const [showContourCompanion, setShowContourCompanion] = useState(true);
+
+  const activeColorscale = colorscale === "ModelMindOrange" ? MODELMIND_ORANGE_SCALE : colorscale;
 
   // Dynamic surface state
   const [surfFeatureX, setSurfFeatureX] = useState("");
@@ -29,21 +38,45 @@ export default function Studio3D({ result, task, theme }) {
     return result?.features || [];
   }, [result]);
 
-  // Initialize feature selectors
+  // Initialize feature selectors & auto-load 3D surface without requiring a click
   useEffect(() => {
-    if (result?.prediction_surface) {
+    let cancelled = false;
+
+    if (result?.prediction_surface?.z_values?.length) {
       setSurfFeatureX(result.prediction_surface.x_feature);
       setSurfFeatureY(result.prediction_surface.y_feature);
       setDynamicSurfaceData(result.prediction_surface);
     } else if (featureList.length >= 2) {
-      setSurfFeatureX(featureList[0]);
-      setSurfFeatureY(featureList[1]);
+      const fx = featureList[0];
+      const fy = featureList[1];
+      setSurfFeatureX(fx);
+      setSurfFeatureY(fy);
+      setLoadingSurface(true);
+      setSurfaceError("");
+      fetchDynamicSurface({
+        feature_x: fx,
+        feature_y: fy,
+        baseline_mode: baselineMode,
+      })
+        .then((data) => {
+          if (!cancelled) setDynamicSurfaceData(data);
+        })
+        .catch((err) => {
+          if (!cancelled) setSurfaceError(err.message || "Failed to calculate 3D surface.");
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingSurface(false);
+        });
     }
 
     if (featureList.length >= 2) {
       setShapFeat1(featureList[0]);
       setShapFeat2(featureList[1]);
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [result, featureList]);
 
   // Recalculate dynamic surface when user changes features or baseline
@@ -67,36 +100,40 @@ export default function Studio3D({ result, task, theme }) {
 
   const isLight = theme === "light";
 
-  // Base layout token matching the design system
+  // Base layout token matching the exact ModelMind HD 3D chart spec
   const baseLayout3D = {
-    paper_bgcolor: "rgba(0,0,0,0)",
-    plot_bgcolor: "rgba(0,0,0,0)",
-    font: { color: isLight ? "#1e293b" : "#e5e7eb", family: "'DM Sans', sans-serif" },
-    margin: { l: 20, r: 20, t: 30, b: 20 },
+    paper_bgcolor: "#202124",
+    plot_bgcolor: "#202124",
+    font: { color: "#E5E7EB", family: "'DM Sans', sans-serif", size: 11.5 },
+    margin: { l: 16, r: 16, t: 28, b: 16 },
     scene: {
+      bgcolor: "#202124",
       xaxis: {
-        backgroundcolor: isLight ? "#f8fafc" : "#0f0f18",
-        gridcolor: isLight ? "rgba(203, 213, 225, 0.7)" : "#282338",
+        backgroundcolor: "#202124",
+        gridcolor: "#55565A",
         showbackground: true,
-        zerolinecolor: isLight ? "#6366f1" : "#8b5cf6",
-        color: isLight ? "#475569" : "#c4b5fd",
+        zerolinecolor: "#F97316",
+        color: "#D4D4D8",
+        titlefont: { color: "#F4F4F5", size: 12 },
       },
       yaxis: {
-        backgroundcolor: isLight ? "#f8fafc" : "#0f0f18",
-        gridcolor: isLight ? "rgba(203, 213, 225, 0.7)" : "#282338",
+        backgroundcolor: "#202124",
+        gridcolor: "#55565A",
         showbackground: true,
-        zerolinecolor: isLight ? "#6366f1" : "#8b5cf6",
-        color: isLight ? "#475569" : "#c4b5fd",
+        zerolinecolor: "#F97316",
+        color: "#D4D4D8",
+        titlefont: { color: "#F4F4F5", size: 12 },
       },
       zaxis: {
-        backgroundcolor: isLight ? "#f8fafc" : "#0f0f18",
-        gridcolor: isLight ? "rgba(203, 213, 225, 0.7)" : "#282338",
+        backgroundcolor: "#202124",
+        gridcolor: "#55565A",
         showbackground: true,
-        zerolinecolor: isLight ? "#6366f1" : "#8b5cf6",
-        color: isLight ? "#475569" : "#c4b5fd",
+        zerolinecolor: "#F97316",
+        color: "#D4D4D8",
+        titlefont: { color: "#F4F4F5", size: 12 },
       },
       camera: {
-        eye: { x: 1.5, y: 1.5, z: 1.2 },
+        eye: { x: 1.55, y: 1.45, z: 1.15 },
       },
     },
     autosize: true,
@@ -147,11 +184,13 @@ export default function Studio3D({ result, task, theme }) {
         <div className="studio-top-controls">
           <label>Color Theme:</label>
           <select value={colorscale} onChange={(e) => setColorscale(e.target.value)}>
+            <option value="ModelMindOrange">ModelMind Orange (HD)</option>
             <option value="Viridis">Viridis (Perceptual)</option>
             <option value="Plasma">Plasma (Neon Glow)</option>
             <option value="Spectral">Spectral (Rainbow)</option>
             <option value="Electric">Electric (High Contrast)</option>
             <option value="Cividis">Cividis (Colorblind Friendly)</option>
+            <option value="Greys">Black and white</option>
           </select>
         </div>
       </div>
@@ -257,15 +296,16 @@ export default function Studio3D({ result, task, theme }) {
                       x: dynamicSurfaceData.x_values,
                       y: dynamicSurfaceData.y_values,
                       z: dynamicSurfaceData.z_values,
-                      colorscale: colorscale,
+                      colorscale: activeColorscale,
                       colorbar: {
-                        title: dynamicSurfaceData.z_label,
+                        title: { text: dynamicSurfaceData.z_label, font: { color: "#E5E7EB" } },
                         titleside: "right",
-                        thickness: 15,
-                        len: 0.7,
+                        thickness: 14,
+                        len: 0.78,
+                        tickfont: { color: "#E5E7EB" },
                       },
                       contours: {
-                        z: { show: true, usecolormap: true, highlightcolor: "#fff", project: { z: false } },
+                        z: { show: true, usecolormap: true, highlightcolor: "#FFF7ED", project: { z: false } },
                       },
                     },
                   ]}
@@ -299,14 +339,19 @@ export default function Studio3D({ result, task, theme }) {
                         x: dynamicSurfaceData.x_values,
                         y: dynamicSurfaceData.y_values,
                         z: dynamicSurfaceData.z_values,
-                        colorscale: colorscale,
-                        contours: { coloring: "heatmap", showlabels: true },
+                        colorscale: activeColorscale,
+                        line: { color: "#A16207", width: 0.75 },
+                        contours: {
+                          coloring: "heatmap",
+                          showlabels: true,
+                          labelfont: { size: 11, color: "#171717", family: "'DM Sans', sans-serif" },
+                        },
                       },
                     ]}
                     layout={{
-                      paper_bgcolor: "rgba(0,0,0,0)",
-                      plot_bgcolor: "rgba(0,0,0,0)",
-                      font: { color: isLight ? "#1e293b" : "#e5e7eb" },
+                      paper_bgcolor: isLight ? "#FFF7ED" : "#202124",
+                      plot_bgcolor: isLight ? "#FFF7ED" : "#202124",
+                      font: { color: isLight ? "#171717" : "#E5E7EB", family: "'DM Sans', sans-serif" },
                       margin: { l: 60, r: 20, t: 30, b: 50 },
                       height: 480,
                       xaxis: { title: dynamicSurfaceData.x_feature, gridcolor: isLight ? "rgba(203, 213, 225, 0.7)" : "#282338" },
