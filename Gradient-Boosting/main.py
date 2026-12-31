@@ -29,6 +29,7 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://localhost:5174",
         "http://127.0.0.1:5174",
+        "https://gradient-boosting-frontend.onrender.com",
         *frontend_origins,
     ],
     allow_credentials=True,

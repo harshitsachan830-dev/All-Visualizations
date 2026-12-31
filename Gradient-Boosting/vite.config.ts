@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   base: '/',
   define: {
-    'import.meta.env.VITE_API_BASE_URL': JSON.stringify(process.env.VITE_API_URL ? `https://${process.env.VITE_API_URL}` : ''),
+    'import.meta.env.VITE_API_BASE_URL': JSON.stringify(process.env.VITE_API_BASE_URL || (process.env.RENDER ? 'https://gradient-boosting.onrender.com' : '')),
   },
   server: {
     proxy: {
