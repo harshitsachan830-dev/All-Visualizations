@@ -21,3 +21,30 @@ services:
     buildCommand: npm install && npm run build
     staticPublishPath: dist
     plan: free
+
+  # Gradient Boosting API
+  - type: web
+    name: Gradient-Boosting
+    runtime: python
+    rootDir: Gradient-Boosting
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+    plan: free
+
+  # Gradient Boosting dashboard
+  - type: web
+    name: Gradient-Boosting-frontend
+    runtime: static
+    rootDir: Gradient-Boosting
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        fromService:
+          type: web
+          name: Gradient-Boosting
+          property: host
+    plan: free

@@ -10,8 +10,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@types/plotly.js-dist-min": "^2.3.4",
     "lucide-react": "^1.49.0",
     "papaparse": "^5.7.0",
+    "plotly.js-dist-min": "^4.4.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "recharts": "^3.10.1"
