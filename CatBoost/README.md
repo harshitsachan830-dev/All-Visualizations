@@ -1,4 +1,4 @@
-# CatBoost Visualizer
+# Model Mind · CatBoost Lab
 
 A React dashboard and FastAPI service for exploring CatBoost training, evaluation, feature importance, SHAP explanations, and dataset quality. Visualizations are generated from an uploaded CSV and fitted model; unavailable results are shown as clear empty states instead of fabricated example charts.
 
@@ -41,22 +41,31 @@ Uploads, trained models, and experiment history are held in API process memory; 
 
 Open **Dataset** and choose a `.csv` file (maximum 20 MB, 500,000 rows, and 500 columns). The API returns column types, unique counts, missing counts and percentages, numeric histograms and quartiles, categorical counts, target distribution, and the first 100 records. The final CSV column is selected as the initial target; change it before training if needed.
 
-When missing values are found, the Dataset page offers a prominent fill action. Choose **mean** or **median** to fill all eligible numeric columns, or **mode** to fill numeric and categorical columns. You can also select a feature and impute only that column. Imputation updates the in-memory dataset used by subsequent training. An all-empty column cannot be imputed because it has no observed value to calculate.
+When missing values are found, **Data → Dataset setup** shows the affected columns. Choose **Mean** or **Median** for numeric columns, **Mode** for numeric or categorical columns, or **Recommended** for median on numeric columns and mode on categorical columns. Select one or more columns and use **Preview fill** to see the replacement values before applying them. Target labels and entirely empty columns are excluded. **Download current CSV** saves the updated data, and the lab uses the same data for subsequent training.
 
 The Dataset page also has three built-in examples: customer churn (binary classification), house prices (regression), and flower species (multiclass classification). Selecting a sample loads it through the same API flow as a user-uploaded CSV. Feature summaries and charts always reflect the active dataset.
 
-## Model visualizations
+## Visualization workspace
 
-- **Training:** CatBoost training and validation metric history, best validation iteration, current iteration, fitted tree count, and elapsed training time.
-- **Evaluation:** Classification metrics, count/row-normalized confusion matrix, ROC and precision–recall curves; regression R², MAE, RMSE, actual-vs-predicted, residual, and residual-distribution plots.
-- **Explain AI:** Switchable CatBoost `PredictionValuesChange` / mean absolute SHAP ranking, a SHAP summary colored by feature values, and a local SHAP waterfall for a selected row. SHAP describes model behavior, not causality.
-- **3D Explorer:** Choose among four CatBoost regression views: a prediction overview, a polynomial-style surface, a surface with observed-row scatter, and a nonlinear CatBoost surface with actual/predicted connectors. “Polynomial-style” describes the presentation only; no polynomial model is fitted. A separate 2D heatmap is available. Other model inputs in the response surface are fixed to a training reference profile.
-- **Tuning:** Experiments run against the same deterministic validation split and update the active model visualizations when complete.
-- **CatBoost Guide:** In-app workflow instructions, parameter-change tradeoffs, chart-reading notes, and an accessible overview of boosting, symmetric trees, ordered categorical statistics, and validation.
+**Customer Lab** opens automatically when the API starts. Its [CSV](public/samples/customer-lab.csv) has 780 synthetic rows, six numeric predictors, three categorical predictors, and a small number of intentionally missing inputs. The sidebar **Pre-trained model** selector switches between renewal classification, three-class account outcome, and next-month spend regression. All three use the same CSV and exclude the other outcome columns from their inputs.
 
-Charts include plain-language interpretation and labels. Evaluation uses a held-out validation split; it is not a guarantee of future performance.
+The demo ships with native CatBoost model files, validation row assignments, metrics, and four saved tuning runs per outcome with three-fold cross-validation. The API loads these artifacts at startup and computes each requested chart from the saved model. Upload a different CSV or choose another sample to use manual training. To regenerate the demo artifacts intentionally, run `python -m scripts.build_demo` from the CatBoost directory in the Python environment.
 
-Single-feature PDP/ICE plots and pairwise SHAP interaction analysis remain possible follow-up views.
+| Workspace | Available views |
+| --- | --- |
+| Dataset | Histogram, density, cumulative proportion, box/violin/strip, scatter, density, scatter matrix, Pearson/Spearman and Cramér V, missingness, category combinations, parallel coordinates and parallel categories |
+| Algorithm | Illustrated inference pipeline, ordered versus naive category rates, numeric borders and one-hot examples, log loss and gradient, and a staged boosting exercise |
+| Training and Trees | Train/validation curves, exact per-row prefix scores, 2D and 3D symmetric trees, leaf counts and outputs, path highlighting, native numeric borders and a forest map |
+| 3D Explorer | 2D slices and contours, held-out overlays, 3D surfaces and volumes, ICE/PDP, PCA, t-SNE and held-out 4D/5D scatter with color and size |
+| Evaluation | Confusion counts, ROC/PR, classification thresholds, score histograms, calibration, lift and gains, ternary class probabilities, regression residual diagnostics and selectable rows |
+| Explain AI | Native importance, SHAP overview and waterfall, 2D/3D dependence, global interactions, held-out permutation importance and what-if edits |
+| Tuning | Run history, measured heatmap and 3D landscape, Pareto plot, parallel coordinates, learning curve overlays and optional fold distributions |
+
+The default light theme uses larger chart canvases and high contrast labels. Charts in the lab include fullscreen, Plotly PNG export, JSON, and CSV where series expose coordinates. Many views include a readable value table. The extra dimensions in 4D/5D scatter use marker color and size. Conceptual lessons are marked separately from native model outputs.
+
+Numeric missing values remain native CatBoost NaNs. Missing categories receive a dataset-specific sentinel. Reference medians and modes come from the training partition; explicitly selected anchor rows use their own feature values. Evaluation and tuning use validation data and should be followed by an independent test for final performance estimates.
+
+The browser keeps a workspace identifier in tab storage. Visitors use separate workspaces and can reload their work while the same API process is running. Workspaces expire after one hour without API activity. This setup uses a single server process and temporary memory. This version supports symmetric trees, CPU training, binary/multiclass classification and regression. UMAP, ranking, uncertainty, and background training jobs remain outside this implementation.
 
 ## API
 
@@ -67,7 +76,9 @@ All application routes are under `/api`:
 | `GET /health` | Service and CatBoost availability |
 | `GET /dataset?target=...&task=...` | Dataset schema, target profile, missingness, feature distributions, and preview |
 | `POST /dataset/upload` | Parse and inspect a CSV multipart upload |
-| `POST /dataset/impute` | Fill selected or all missing columns using mean, median, or mode |
+| `POST /dataset/impute/preview` | Preview replacements for selected columns |
+| `POST /dataset/impute` | Apply mean, median, mode, or recommended fills |
+| `GET /dataset/csv` | Download the current CSV |
 | `POST /train` | Train CatBoost and return task-specific validation metrics, evaluation data, history, and importance |
 | `GET /ordered-step` | Permutation and ordered target-statistic details for one row |
 | `GET /boundary` | 41 × 41 prediction grid and sampled observations for two numeric model features |
@@ -88,7 +99,7 @@ Training request example:
 }
 ```
 
-The API stores the active dataset, model, and experiments in process memory. Restarting the API clears that session. Uploaded files are parsed in memory and are not persisted.
+The browser sends its private workspace identifier in the `X-Lab-Workspace` request header. To isolate API calls made outside the browser, send a UUID v4 in the same header. Headerless requests use the default local API workspace. Restarting the API clears all active workspaces. Uploaded files are parsed in memory and are not persisted.
 
 ## Project layout
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { apiUrl } from './api'
+import { apiFetch } from './api'
 import './BoundaryExplorer.css'
 
 type Feature = { name: string; type: string }
@@ -22,7 +22,7 @@ export function BoundaryExplorer({ features, target, iteration, setIteration, ta
   useEffect(() => {
     if (!activeX || !activeY || activeX === activeY) return
     const controller = new AbortController()
-    fetch(apiUrl(`/api/boundary?feature_x=${encodeURIComponent(activeX)}&feature_y=${encodeURIComponent(activeY)}&iteration=${selectedIteration}`), { signal: controller.signal })
+    apiFetch(`/api/boundary?feature_x=${encodeURIComponent(activeX)}&feature_y=${encodeURIComponent(activeY)}&iteration=${selectedIteration}`, { signal: controller.signal })
       .then(async (response) => {
         const payload = await response.json()
         if (!response.ok) throw new Error(payload.detail || 'Train a model to render its boundary.')

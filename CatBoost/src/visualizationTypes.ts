@@ -1,3 +1,5 @@
+import type { DemoProfile } from './demo'
+
 export type DistributionBin = {
   lower: number
   upper: number
@@ -58,6 +60,7 @@ export type ModelEvaluation = {
 }
 
 export type TrainingResult = {
+  demo_profile?: DemoProfile
   task: 'classification' | 'regression'
   target: string
   metrics: Record<string, number>
@@ -67,10 +70,14 @@ export type TrainingResult = {
   train_history: TrainingHistoryPoint[]
   training_time: number
   importance: Array<{ feature: string; score: number }>
+  settings?: { iterations: number; depth: number; learning_rate: number; validation_fraction?: number; random_seed?: number; features?: string[] | null }
+  validation_rows?: number[]
   evaluation: ModelEvaluation
 }
 
 export type PredictionResult = {
+  input: Record<string, unknown>
+  leaf_ids?: number[]
   prediction: string | number
   raw_output_class?: string | number
   probabilities?: Record<string, number>
