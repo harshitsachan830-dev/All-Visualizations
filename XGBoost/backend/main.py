@@ -98,7 +98,7 @@ def _resolve_sample_path(filename: str) -> Optional[str]:
 
 
 @app.get("/pretrained")
-async def get_pretrained_result():
+def get_pretrained_result():
     """Return a full-schema pre-trained model result using the default demo CSV.
     Also populates MODEL_STATE so dynamic 3D surfaces and What-If predictions work
     immediately without requiring the user to manually train first.
@@ -112,7 +112,7 @@ async def get_pretrained_result():
             with open(sample_path, "rb") as f:
                 raw_bytes = f.read()
             upload = UploadFile(filename="employee_attrition_demo.csv", file=io.BytesIO(raw_bytes))
-            result = await train_model(
+            result = train_model(
                 file=upload,
                 target="attrition",
                 task="classification",
@@ -233,22 +233,13 @@ def get_sample_csv(sample_id: str):
 def calculate_feature_interactions(model, X, feature_names, max_samples=100):
     """Calculate the strongest pairwise SHAP interactions."""
     try:
-        import shap
-        X_sample = X.iloc[:max_samples].copy()
-        explainer = shap.TreeExplainer(model)
-        values = explainer.shap_interaction_values(X_sample)
-
-        if isinstance(values, list):
-            values = np.mean(np.abs(np.asarray(values)), axis=0)
-        else:
-            values = np.asarray(values)
-            if values.ndim == 4:
-                values = np.mean(np.abs(values), axis=0)
-
-        matrix = np.mean(np.abs(values), axis=0)
-
-        if matrix.ndim != 2:
-            raise ValueError("Unexpected SHAP interaction matrix shape.")
+        X_sample = X.iloc[:max_samples]
+        values = model.get_booster().predict(
+            xgb.DMatrix(X_sample), pred_interactions=True, strict_shape=True
+        )
+        # Axes are samples, output groups, and the two feature axes.
+        # The last row and column represent the bias term.
+        matrix = np.mean(np.abs(values[:, :, :-1, :-1]), axis=(0, 1))
 
         interactions = []
         count = min(len(feature_names), matrix.shape[0])
@@ -280,7 +271,7 @@ def calculate_feature_interactions(model, X, feature_names, max_samples=100):
 
 
 @app.post("/train")
-async def train_model(
+def train_model(
     file: UploadFile = File(...),
     target: str = Form(...),
     task: str = Form("regression"),
@@ -300,7 +291,7 @@ async def train_model(
         raise HTTPException(400, "Task must be either regression or classification.")
 
     try:
-        content = await file.read()
+        content = file.file.read()
         if len(content) > 30 * 1024 * 1024:
             raise HTTPException(413, "CSV file exceeds maximum size of 30 MB.")
         df = pd.read_csv(io.BytesIO(content))
@@ -422,7 +413,7 @@ async def train_model(
             colsample_bytree=col,
             objective="reg:squarederror",
             random_state=42,
-            n_jobs=2,
+            n_jobs=1,
         )
     else:
         model = xgb.XGBClassifier(
@@ -433,7 +424,7 @@ async def train_model(
             colsample_bytree=col,
             eval_metric="logloss",
             random_state=42,
-            n_jobs=2,
+            n_jobs=1,
         )
 
     try:
@@ -636,14 +627,12 @@ async def train_model(
     # SHAP Explanations
     shap_summary = None
     try:
-        import shap
-        explain_rows = X_test.iloc[:80].copy()
-        explainer = shap.TreeExplainer(model)
-        shap_vals = explainer.shap_values(explain_rows)
-        shap_arr = np.asarray(shap_vals)
-        if shap_arr.ndim == 3:
-            class_idx = 1 if shap_arr.shape[2] > 1 else 0
-            shap_arr = shap_arr[:, :, class_idx]
+        explain_rows = X_test.iloc[:80]
+        contributions = model.get_booster().predict(
+            xgb.DMatrix(explain_rows), pred_contribs=True, strict_shape=True
+        )
+        class_idx = 1 if contributions.shape[1] > 1 else 0
+        shap_arr = contributions[:, class_idx, :-1]
 
         if shap_arr.ndim == 2:
             feat_exps = []
@@ -907,7 +896,7 @@ async def compare_models(
         raise HTTPException(400, "Task must be regression or classification.")
 
     try:
-        content = await file.read()
+        content = file.file.read()
         df = pd.read_csv(io.BytesIO(content))
         if target not in df.columns:
             raise HTTPException(400, f"Target column '{target}' was not found.")

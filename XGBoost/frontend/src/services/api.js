@@ -36,21 +36,30 @@ export function setApiBase(url) {
   }
 }
 
+async function waitForBackend(base) {
+  const attempts = base === "https://xgboostapi.onrender.com" ? 6 : 1;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const response = await fetch(`${base}/health`, {
+        signal: AbortSignal.timeout(attempts === 1 ? 2500 : 7000),
+      });
+      if (response.ok) return await response.json();
+      if (response.status !== 503) break;
+    } catch {
+      // A sleeping Render instance can return a gateway error without CORS headers.
+    }
+    if (attempt + 1 < attempts) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
+  return null;
+}
+
 export async function checkBackendHealth() {
   const currentBase = getApiBase();
 
-  // 1. Check primary configured API base
-  try {
-    const res = await fetch(`${currentBase}/health`, {
-      signal: AbortSignal.timeout(2500),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      return { connected: true, url: currentBase, port: ACTIVE_PORT, ...data };
-    }
-  } catch {
-    // Current base failed
-  }
+  const data = await waitForBackend(currentBase);
+  if (data) return { connected: true, url: currentBase, port: ACTIVE_PORT, ...data };
 
   // 2. If running locally, check alternate ports
   const isLocal =
@@ -200,7 +209,7 @@ export async function compareModelsApi({ file, target, task }) {
 
 export async function fetchPretrainedResult() {
   const res = await fetch(`${getApiBase()}/pretrained`, {
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(45000),
   });
   if (!res.ok) throw new Error("Pre-trained result not available.");
   return await res.json();
