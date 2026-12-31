@@ -1,16 +1,16 @@
 :root {
   color-scheme: light;
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --ink: #252429;
-  --muted: #58565f;
-  --back: #f6f5f3;
-  --paper: #fffefd;
-  --sidebar-bg: #faf9f7;
-  --subtle: #f3f1ef;
+  --ink: #141414;
+  --muted: #393939;
+  --back: #ffffff;
+  --paper: #ffffff;
+  --sidebar-bg: #ffffff;
+  --subtle: #ffffff;
   --line: #ddd9d5;
   --grid: #e4dfdb;
-  --plot-bg: #fffdfb;
-  --plot-ink: #26212a;
+  --plot-bg: #ffffff;
+  --plot-ink: #141414;
   --plot-grid: #cfc8c2;
   --previous-boundary: #615e75;
   --error-ring: #8f4300;
