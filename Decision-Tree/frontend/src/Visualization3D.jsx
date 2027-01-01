@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { continuousColor } from "./Diagnostics.jsx";
 
 const LIGHT_CLASS_COLORS = [0x16a765, 0x2583f5, 0xef4444, 0x8b5cf6, 0xf59e0b];
 const DARK_CLASS_COLORS = [0x39d98a, 0x55a7ff, 0xff6875, 0xb49aff, 0xffc15a];
@@ -92,13 +93,17 @@ export default function Visualization3D({
   nodes = [],
   rows = [],
   features = [],
-  allFeatures = [],
+  featureDefaults,
+  task = "classification",
   target,
+  fallbackLabel,
+  onFallback,
   classNames = [],
   selectedNode,
   onSelectNode,
 }) {
   const hostRef = useRef(null);
+  const [unavailable, setUnavailable] = useState(false);
   const resetViewRef = useRef(null);
   const panViewRef = useRef(null);
 
@@ -107,12 +112,19 @@ export default function Visualization3D({
     if (!host) return undefined;
 
     const scene = new THREE.Scene();
-    const sceneBackground = dark ? "#111827" : "#f8faff";
+    const sceneBackground = dark ? "#111827" : "#f4f6fd";
     scene.background = new THREE.Color(sceneBackground);
     const camera = new THREE.PerspectiveCamera(43, 1, 0.1, 500);
     camera.position.set(13, 12, 19);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    } catch {
+      setUnavailable(true);
+      return;
+    }
+    setUnavailable(false);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.setClearColor(sceneBackground);
@@ -139,6 +151,11 @@ export default function Visualization3D({
     const disposables = [];
     const treeLabels = [];
     const leafCount = Math.max(1, nodes.filter((node) => node.is_leaf).length);
+    const regression = task === "regression";
+    const targets = regression ? (rows.length ? rows.map((row) => Number(row[target])) : nodes.map((node) => node.prediction)) : [0, 1];
+    const targetMin = Math.min(...targets);
+    const targetMax = Math.max(...targets);
+    const outcomeColor = (value) => new THREE.Color().setStyle(continuousColor(value, targetMin, targetMax));
     const classColor = (name) => {
       const index = Math.max(0, classNames.indexOf(name));
       const colors = dark ? DARK_CLASS_COLORS : LIGHT_CLASS_COLORS;
@@ -180,7 +197,7 @@ export default function Visualization3D({
       for (const node of nodes) {
         const point = positions.get(node.id);
         if (!point) continue;
-        const color = classColor(node.prediction_name);
+        const color = regression ? outcomeColor(node.prediction) : classColor(node.prediction_name);
         const geometry = new THREE.SphereGeometry(node.id === selectedNode ? 0.48 : 0.36, 24, 18);
         const material = new THREE.MeshStandardMaterial({
           color: node.id === selectedNode ? 0xf59e0b : color,
@@ -243,18 +260,7 @@ export default function Visualization3D({
       });
       const toAxis = (value, [min, max]) =>
         ((Number(value) - min) / (max - min || 1) - 0.5) * 12;
-      const defaults = Object.fromEntries(
-        allFeatures.map((feature) => {
-          const values = rows.map((row) => row[feature]);
-          const numeric = values.map(Number);
-          if (numeric.length && numeric.every(Number.isFinite)) {
-            numeric.sort((a, b) => a - b);
-            return [feature, numeric[Math.floor(numeric.length / 2)]];
-          }
-          const categories = [...new Set(values.map(String))].sort();
-          return [feature, Math.floor((categories.length - 1) / 2)];
-        }),
-      );
+      const defaults = featureDefaults ?? {};
       const nodeMap = new Map(nodes.map((node) => [node.id, node]));
 
       if (mode === "surface") {
@@ -286,7 +292,7 @@ export default function Visualization3D({
           const dimensions = bounds.map(([min, max], axis) => Math.max(0.035, ((max - min) / (ranges[axis][1] - ranges[axis][0] || 1)) * 12 - 0.035));
           const geometry = new THREE.BoxGeometry(...dimensions);
           const material = new THREE.MeshBasicMaterial({
-            color: classColor(node.prediction_name),
+            color: regression ? outcomeColor(node.prediction) : classColor(node.prediction_name),
             transparent: true,
             opacity: 0.055,
             depthWrite: false,
@@ -314,7 +320,8 @@ export default function Visualization3D({
 
       const rowsByClass = new Map();
       for (const row of numericRows) {
-        const className = String(row[target]);
+        const value = Number(row[target]);
+        const className = regression ? Math.round((value - targetMin) / (targetMax - targetMin || 1) * 15) : String(row[target]);
         if (!rowsByClass.has(className)) rowsByClass.set(className, []);
         rowsByClass.get(className).push(row);
       }
@@ -329,7 +336,7 @@ export default function Visualization3D({
         geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
         geometry.computeBoundingSphere();
         const material = new THREE.PointsMaterial({
-          color: classColor(className),
+          color: regression ? outcomeColor(targetMin + className / 15 * (targetMax - targetMin)) : classColor(className),
           size: 13,
           sizeAttenuation: false,
           transparent: false,
@@ -438,7 +445,7 @@ export default function Visualization3D({
       renderer.dispose();
       renderer.domElement.remove();
     };
-  }, [mode, dark, nodes, rows, features, allFeatures, target, classNames, selectedNode, onSelectNode]);
+  }, [mode, dark, nodes, rows, features, featureDefaults, task, target, classNames, selectedNode, onSelectNode]);
 
   return (
     <div className={`visualization-3d-frame mode-${mode} ${dark ? "theme-dark" : ""}`}>
@@ -448,10 +455,13 @@ export default function Visualization3D({
         role="img"
         aria-label={mode === "tree" ? "Interactive 3D decision tree. Double-click a node to inspect it." : mode === "surface" ? "Interactive 3D decision regions with colored samples." : "Interactive 3D scatter plot with class-colored sample points."}
       />
-      <div className="visualization-toolbar">
+      {unavailable ? <div className="webgl-fallback">
+        <p>3D rendering is unavailable in this browser.</p>
+        {onFallback && <button type="button" className="secondary-button" onClick={onFallback}>{fallbackLabel}</button>}
+      </div> : <div className="visualization-toolbar">
         <span>Drag to rotate <i>·</i> two-finger swipe to pan <i>·</i> pinch to zoom</span>
         <button type="button" onClick={() => resetViewRef.current?.()}>Reset view</button>
-      </div>
+      </div>}
     </div>
   );
 }

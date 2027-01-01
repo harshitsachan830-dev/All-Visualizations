@@ -7,7 +7,11 @@ from fastapi.staticfiles import StaticFiles
 import pandas as pd
 import numpy as np
 
+from collections import OrderedDict
 from io import BytesIO
+from uuid import uuid4
+
+from sklearn.base import clone
 from pathlib import Path
 from time import perf_counter
 
@@ -25,6 +29,8 @@ from sklearn.metrics import (
     matthews_corrcoef,
     precision_recall_fscore_support,
     roc_auc_score,
+    roc_curve,
+    precision_recall_curve,
 )
 
 
@@ -35,16 +41,72 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 
 
-# Stores the latest trained model and preprocessing state.
-# This is intentionally simple for the local ModelMind app.
-MODEL_STATE = {
-    "model": None,
-    "feature_names": [],
-    "feature_encoders": {},
-    "target_encoder": None,
-    "class_names": [],
-    "task": "classification",
-}
+# Each fitted tree has an opaque ID. Bound memory on long-running demo servers.
+FITTED_MODELS = OrderedDict()
+MAX_FITTED_MODELS = 64
+
+
+def save_model(model, features, encoders, classes, task):
+    model_id = uuid4().hex
+    FITTED_MODELS[model_id] = {
+        "model": model, "features": features, "encoders": encoders,
+        "classes": classes, "task": task,
+    }
+    while len(FITTED_MODELS) > MAX_FITTED_MODELS:
+        FITTED_MODELS.popitem(last=False)
+    return model_id
+
+
+def feature_context(training, display, encoders):
+    encoded = training.median().to_dict()
+    shown = {
+        name: encoders[name].classes_[int(training[name].mode().iloc[0])]
+        if name in encoders else value
+        for name, value in encoded.items()
+    }
+    for name in encoders:
+        encoded[name] = int(training[name].mode().iloc[0])
+    return {
+        "rows_data": display.to_dict(orient="records"),
+        "feature_defaults": encoded,
+        "feature_defaults_display": shown,
+        "feature_categories": {name: encoder.classes_.tolist() for name, encoder in encoders.items()},
+    }
+
+
+def depth_scores(model, X_train, y_train, X_test, y_test, classes=()):
+    depths = sorted({1, 2, 3, 4, 6, 8, 12, model.max_depth})
+    points = []
+    for depth in depths:
+        candidate = clone(model).set_params(max_depth=depth).fit(X_train, y_train)
+        tree = candidate.tree_
+        preview = []
+
+        def add_preview(node_id, level):
+            index = int(tree.feature[node_id])
+            leaf = index < 0
+            value = tree.value[node_id][0]
+            prediction = classes[int(candidate.classes_[np.argmax(value)])] if classes else f"{value[0]:.2f}"
+            left, right = int(tree.children_left[node_id]), int(tree.children_right[node_id])
+            preview.append({
+                "id": node_id, "depth": level, "left": left, "right": right,
+                "is_leaf": leaf, "feature": None if leaf else X_train.columns[index],
+                "threshold": None if leaf else float(tree.threshold[node_id]),
+                "samples": int(tree.n_node_samples[node_id]), "gini": round(float(tree.impurity[node_id]), 4),
+                "prediction_name": prediction,
+            })
+            if not leaf and level < 2:
+                add_preview(left, level + 1)
+                add_preview(right, level + 1)
+
+        add_preview(0, 0)
+        points.append({
+            "depth": int(depth), "leaves": int(candidate.get_n_leaves()),
+            "training_score": float(candidate.score(X_train, y_train)),
+            "validation_score": float(candidate.score(X_test, y_test)),
+            "preview": preview,
+        })
+    return points
 
 
 app.add_middleware(
@@ -91,10 +153,11 @@ def sample_dataset(name: str = Query("iris")):
 
 
 class PredictionRequest(BaseModel):
+    model_id: str
     features: dict
 
 
-def trace_tree_prediction(model, feature_names, sample):
+def trace_tree_prediction(model, feature_names, sample, is_regression):
     tree = model.tree_
 
     values = np.array([
@@ -113,8 +176,8 @@ def trace_tree_prediction(model, feature_names, sample):
         if feature_index == -2:
             predicted_class = (
                 float(tree.value[node_id][0][0])
-                if MODEL_STATE.get("task") == "regression"
-                else int(np.argmax(tree.value[node_id][0]))
+                if is_regression
+                else int(model.classes_[np.argmax(tree.value[node_id][0])])
             )
 
             path.append({
@@ -153,14 +216,12 @@ def trace_tree_prediction(model, feature_names, sample):
 @app.post("/predict")
 async def predict_sample(request: PredictionRequest):
 
-    model = MODEL_STATE["model"]
-    feature_names = MODEL_STATE["feature_names"]
-
-    if model is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Train a model first.",
-        )
+    state = FITTED_MODELS.get(request.model_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="This fitted model has expired. Retrain the tree and try again.")
+    FITTED_MODELS.move_to_end(request.model_id)
+    model = state["model"]
+    feature_names = state["features"]
 
     sample = request.features
 
@@ -182,23 +243,12 @@ async def predict_sample(request: PredictionRequest):
 
         value = sample[feature]
 
-        encoder = MODEL_STATE["feature_encoders"].get(feature)
+        encoder = state["encoders"].get(feature)
 
         if encoder is not None:
 
-            try:
-                value = encoder.transform([str(value)])[0]
-
-            except ValueError:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Unknown value '{value}' "
-                        f"for feature '{feature}'. "
-                        f"Allowed values: "
-                        f"{list(encoder.classes_)}"
-                    ),
-                )
+            # Use the same unknown-category bucket as held-out preprocessing.
+            value = next((index for index, label in enumerate(encoder.classes_) if label == str(value)), -1)
 
         else:
 
@@ -213,6 +263,8 @@ async def predict_sample(request: PredictionRequest):
                     ),
                 )
 
+        if not np.isfinite(value):
+            raise HTTPException(status_code=400, detail=f"Feature '{feature}' must be finite.")
         encoded_values.append(float(value))
 
     sample_array = np.array(
@@ -221,7 +273,7 @@ async def predict_sample(request: PredictionRequest):
     )
 
     raw_prediction = model.predict(sample_array)[0]
-    is_regression = MODEL_STATE.get("task") == "regression"
+    is_regression = state["task"] == "regression"
     prediction = float(raw_prediction) if is_regression else int(raw_prediction)
 
     path = trace_tree_prediction(
@@ -233,9 +285,10 @@ async def predict_sample(request: PredictionRequest):
                 encoded_values,
             )
         ),
+        is_regression,
     )
 
-    class_names = MODEL_STATE["class_names"]
+    class_names = state["classes"]
 
     for step in path:
 
@@ -250,6 +303,10 @@ async def predict_sample(request: PredictionRequest):
         "prediction": prediction,
         "prediction_name": f"{prediction:,.2f}" if is_regression else class_names[prediction],
         "path": path,
+        "class_shares": [] if is_regression else [
+            {"label": class_names[int(label)], "share": float(share)}
+            for label, share in zip(model.classes_, model.predict_proba(sample_array)[0])
+        ],
     }
 
 
@@ -353,14 +410,15 @@ def build_split_explorer(model, X_train, y_train, feature_names, class_names):
 
     return explorer
 
-def train_regression_payload(file, target, df, X, y, feature_names, imputation_strategy, imputed_counts, target_missing_rows, max_depth, criterion, splitter, min_samples_split, min_samples_leaf, max_leaf_nodes, max_features_value, min_impurity_decrease, ccp_alpha):
+def train_regression_payload(file, target, df, X, y, train_ids, test_ids, encoders, imputation_strategy, imputed_counts, target_missing_rows, max_depth, criterion, splitter, min_samples_split, min_samples_leaf, max_leaf_nodes, max_features_value, min_impurity_decrease, ccp_alpha):
     from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+    X_train, X_test = X.loc[train_ids], X.loc[test_ids]
+    y_train, y_test = y[train_ids], y[test_ids]
+    feature_names = list(X.columns)
     model = DecisionTreeRegressor(criterion=criterion, splitter=splitter, max_depth=max_depth, min_samples_split=min_samples_split, min_samples_leaf=min_samples_leaf, max_leaf_nodes=max_leaf_nodes, max_features=max_features_value, min_impurity_decrease=min_impurity_decrease, ccp_alpha=ccp_alpha, random_state=42)
     started = perf_counter(); model.fit(X_train, y_train)
     training_time_ms = (perf_counter() - started) * 1000
     train_predictions, predictions = model.predict(X_train), model.predict(X_test)
-    MODEL_STATE.update({"model": model, "feature_names": feature_names, "target_encoder": None, "class_names": [], "task": "regression"})
     tree = model.tree_; parent_map, depth_map = {0: -1}, {0: 0}
     for parent_id in range(tree.node_count):
         for child_id in (int(tree.children_left[parent_id]), int(tree.children_right[parent_id])):
@@ -379,7 +437,15 @@ def train_regression_payload(file, target, df, X, y, feature_names, imputation_s
         curve_model.fit(X_train.iloc[:sample_count], y_train[:sample_count])
         learning.append({"training_rows": sample_count, "training_score": round(float(r2_score(y_train[:sample_count], curve_model.predict(X_train.iloc[:sample_count]))), 4), "validation_score": round(float(r2_score(y_test, curve_model.predict(X_test))), 4)})
     r2 = float(r2_score(y_test, predictions)); train_r2 = float(r2_score(y_train, train_predictions))
-    return {"task": "regression", "dataset": {"filename": file.filename, "rows": int(len(df)), "columns": int(len(df.columns)), "features": feature_names, "target": target, "train_rows": int(len(X_train)), "test_rows": int(len(X_test)), "rows_data": df.to_dict(orient="records"), "imputation": {"strategy": imputation_strategy, "imputed_cells": sum(item["count"] for item in imputed_counts.values()), "target_rows_dropped": target_missing_rows, "columns": imputed_counts}}, "metrics": {"r2": round(r2, 4), "mae": round(float(mean_absolute_error(y_test, predictions)), 4), "rmse": round(float(np.sqrt(mean_squared_error(y_test, predictions))), 4), "train_r2": round(train_r2, 4), "validation_r2": round(r2, 4), "training_time_ms": round(float(training_time_ms), 3)}, "confusion_matrix": [], "confusion_rows": [], "class_names": [], "learning_curve": learning, "split_explorer": [], "tree": nodes, "feature_importance": importance, "complexity": {"requested_max_depth": int(max_depth), "requested_criterion": criterion, "requested_splitter": splitter, "requested_min_samples_split": int(min_samples_split), "requested_min_samples_leaf": int(min_samples_leaf), "requested_max_leaf_nodes": int(max_leaf_nodes or 0), "requested_max_features": "all" if max_features_value is None else max_features_value, "requested_class_weight": "none", "requested_min_impurity_decrease": float(min_impurity_decrease), "requested_ccp_alpha": float(ccp_alpha), "random_state": 42, "actual_depth": int(model.get_depth()), "node_count": int(tree.node_count), "leaf_count": int(model.get_n_leaves()), "train_accuracy": None, "validation_accuracy": None, "generalization_gap": None, "train_r2": round(train_r2, 4), "validation_r2": round(r2, 4), "error_node_counts": {}, "max_error_node_count": 0}}
+    evaluation_rows = [
+        {"row_index": int(index), "actual": float(actual), "predicted": float(predicted)}
+        for index, actual, predicted in zip(test_ids, y_test, predictions)
+    ]
+    return {"task": "regression",
+        "model_id": save_model(model, feature_names, encoders, [], "regression"),
+        "evaluation_rows": evaluation_rows,
+        "depth_curve": depth_scores(model, X_train, y_train, X_test, y_test),
+        "dataset": {"filename": file.filename, "rows": int(len(df)), "columns": int(len(df.columns)), "features": feature_names, "target": target, "train_rows": int(len(X_train)), "test_rows": int(len(X_test)), **feature_context(X_train, df, encoders), "imputation": {"strategy": imputation_strategy, "imputed_cells": sum(item["count"] for item in imputed_counts.values()), "target_rows_dropped": target_missing_rows, "columns": imputed_counts}}, "metrics": {"r2": round(r2, 4), "mae": round(float(mean_absolute_error(y_test, predictions)), 4), "rmse": round(float(np.sqrt(mean_squared_error(y_test, predictions))), 4), "train_r2": round(train_r2, 4), "validation_r2": round(r2, 4), "training_time_ms": round(float(training_time_ms), 3)}, "confusion_matrix": [], "confusion_rows": [], "class_names": [], "learning_curve": learning, "split_explorer": [], "tree": nodes, "feature_importance": importance, "complexity": {"requested_max_depth": int(max_depth), "requested_criterion": criterion, "requested_splitter": splitter, "requested_min_samples_split": int(min_samples_split), "requested_min_samples_leaf": int(min_samples_leaf), "requested_max_leaf_nodes": int(max_leaf_nodes or 0), "requested_max_features": "all" if max_features_value is None else max_features_value, "requested_class_weight": "none", "requested_min_impurity_decrease": float(min_impurity_decrease), "requested_ccp_alpha": float(ccp_alpha), "random_state": 42, "actual_depth": int(model.get_depth()), "node_count": int(tree.node_count), "leaf_count": int(model.get_n_leaves()), "train_accuracy": None, "validation_accuracy": None, "generalization_gap": None, "train_r2": round(train_r2, 4), "validation_r2": round(r2, 4), "error_node_counts": {}, "max_error_node_count": 0}}
 
 @app.post("/train")
 async def train_model(
@@ -445,154 +511,79 @@ async def train_model(
     if imputation_strategy not in {"mean", "median", "mode"}:
         raise HTTPException(status_code=400, detail="Imputation strategy must be mean, median, or mode.")
 
-    # Treat whitespace-only cells as missing, then discard rows without a label.
-    for column in df.select_dtypes(include="object").columns:
-        df[column] = df[column].map(lambda value: value.strip() if isinstance(value, str) else value)
-        df[column] = df[column].replace("", np.nan)
-    target_missing_rows = int(df[target].isna().sum())
-    df = df.dropna(subset=[target]).copy()
-    imputed_counts = {}
-    for column in df.drop(columns=[target]).columns:
-        missing_count = int(df[column].isna().sum())
-        if not missing_count:
-            continue
-        values = df[column].dropna()
-        if values.empty:
-            raise HTTPException(status_code=400, detail=f"Column '{column}' has no values to calculate an imputation for.")
-        is_numeric = pd.api.types.is_numeric_dtype(df[column])
-        method = imputation_strategy if is_numeric else "mode"
-        if method == "mean" and is_numeric:
-            replacement = float(values.mean())
-        elif method == "median" and is_numeric:
-            replacement = float(values.median())
-        else:
-            modes = values.mode(dropna=True)
-            if modes.empty:
-                raise HTTPException(status_code=400, detail=f"Column '{column}' has no value available for mode imputation.")
-            replacement = modes.iloc[0]
-        df[column] = df[column].fillna(replacement)
-        imputed_counts[column] = {"count": missing_count, "method": method, "value": replacement.item() if hasattr(replacement, "item") else replacement}
-
-    if len(df) < 5:
-        raise HTTPException(
-            status_code=400,
-            detail="Dataset must contain at least 5 rows.",
-        )
-
-    X = df.drop(columns=[target]).copy()
-    y = df[target].copy()
-
-    # Encode categorical feature columns
-    feature_encoders = {}
-
-    for column in X.columns:
-
-        if pd.api.types.is_string_dtype(X[column]) and not pd.api.types.is_numeric_dtype(X[column]):
-
-            encoder = LabelEncoder()
-
-            X[column] = encoder.fit_transform(
-                X[column].astype(str)
-            )
-
-            feature_encoders[column] = encoder
-
-        else:
-
-            X[column] = pd.to_numeric(
-                X[column],
-                errors="coerce"
-            )
-
-    # Remove invalid feature rows
-    valid = ~X.isna().any(axis=1)
-
-    X = X.loc[valid]
-    y = y.loc[valid]
-
+    df = df.replace(r"^\s*$", np.nan, regex=True).replace([np.inf, -np.inf], np.nan)
+    raw_target = df[target]
     is_regression = model_type == "regression" or (
-        model_type == "auto" and pd.api.types.is_numeric_dtype(y) and y.nunique(dropna=True) > 10
+        model_type == "auto" and pd.api.types.is_numeric_dtype(raw_target) and raw_target.nunique() > 10
     )
     if is_regression:
-        y_numeric = pd.to_numeric(y, errors="coerce")
-        valid_target = ~y_numeric.isna()
-        X = X.loc[valid_target].copy()
-        y_numeric = y_numeric.loc[valid_target]
-        if len(y_numeric) < 5 or y_numeric.nunique() < 2:
-            raise HTTPException(status_code=400, detail="Regression target must contain at least five rows and two numeric values.")
-        MODEL_STATE["feature_encoders"] = feature_encoders
+        df[target] = pd.to_numeric(raw_target, errors="coerce")
+    target_missing_rows = int(df[target].isna().sum())
+    df = df.dropna(subset=[target]).reset_index(drop=True)
+    if len(df) < 5 or df[target].nunique() < 2:
+        raise HTTPException(status_code=400, detail="Use at least five labeled rows and two distinct target values.")
+
+    feature_names = [column for column in df.columns if column != target]
+    if not feature_names:
+        raise HTTPException(status_code=400, detail="Add at least one feature column besides the target.")
+
+    if is_regression:
+        y = df[target].to_numpy(dtype=float)
+        class_names = []
+    else:
+        df[target] = df[target].map(lambda value: str(value).strip())
+        label_encoder = LabelEncoder()
+        y = label_encoder.fit_transform(df[target])
+        class_names = label_encoder.classes_.tolist()
+        if len(class_names) < 2:
+            raise HTTPException(status_code=400, detail="Target must contain at least two classes.")
+
+    ids = np.arange(len(df))
+    holdout = max(2, int(np.ceil(len(df) * 0.2)))
+    try:
+        train_ids, test_ids = train_test_split(ids, test_size=holdout, random_state=42, stratify=None if is_regression else y)
+    except ValueError:
+        train_ids, test_ids = train_test_split(ids, test_size=holdout, random_state=42)
+    if not is_regression and len(np.unique(y[train_ids])) != len(class_names):
+        raise HTTPException(status_code=400, detail="The training split could not include every class. Add more examples to the rare classes.")
+
+    X = pd.DataFrame(index=df.index)
+    imputed_counts = {}
+    feature_encoders = {}
+    for column in feature_names:
+        numeric = pd.api.types.is_numeric_dtype(df[column])
+        method = imputation_strategy if numeric else "mode"
+        training_values = df.loc[train_ids, column].dropna()
+        if training_values.empty:
+            raise HTTPException(status_code=400, detail=f"Feature '{column}' has no usable values in the training split.")
+        if method == "mean":
+            replacement = float(training_values.mean())
+        elif method == "median":
+            replacement = float(training_values.median())
+        else:
+            replacement = training_values.mode().iloc[0]
+        missing_count = int(df[column].isna().sum())
+        df[column] = df[column].fillna(replacement)
+        if missing_count:
+            imputed_counts[column] = {"count": missing_count, "method": method, "value": replacement.item() if hasattr(replacement, "item") else replacement}
+        if numeric:
+            X[column] = df[column].astype(float)
+        else:
+            encoder = LabelEncoder().fit(df.loc[train_ids, column].astype(str))
+            feature_encoders[column] = encoder
+            encoded = {name: index for index, name in enumerate(encoder.classes_)}
+            X[column] = df[column].astype(str).map(encoded).fillna(-1).astype(float)
+
+    if is_regression:
         if criterion in {"gini", "entropy", "log_loss"}:
             criterion = "squared_error"
-        return train_regression_payload(file, target, df.loc[X.index], X, y_numeric.to_numpy(dtype=float), list(X.columns), imputation_strategy, imputed_counts, target_missing_rows, max_depth, criterion, splitter, min_samples_split, min_samples_leaf, max_leaf_nodes, max_features_value, min_impurity_decrease, ccp_alpha)
+        return train_regression_payload(file, target, df, X, y, train_ids, test_ids, feature_encoders, imputation_strategy, imputed_counts, target_missing_rows, max_depth, criterion, splitter, min_samples_split, min_samples_leaf, max_leaf_nodes, max_features_value, min_impurity_decrease, ccp_alpha)
 
     if criterion not in {"gini", "entropy", "log_loss"}:
         criterion = "gini"
-
-    # Encode target
-    target_encoder = None
-
-    # Handle categorical/string targets robustly across pandas versions
-    if pd.api.types.is_numeric_dtype(y):
-
-        y_numeric = pd.to_numeric(
-            y,
-            errors="coerce"
-        )
-
-        valid_target = ~y_numeric.isna()
-
-        X = X.loc[valid_target].copy()
-        y = y_numeric.loc[valid_target]
-
-        y = y.astype(int).to_numpy()
-
-    else:
-
-        y_clean = y.astype("string").str.strip()
-
-        valid_target = (
-            y_clean.notna()
-            & y_clean.ne("")
-        )
-
-        X = X.loc[valid_target].copy()
-        y_clean = y_clean.loc[valid_target]
-
-        target_encoder = LabelEncoder()
-
-        y = target_encoder.fit_transform(
-            y_clean.astype(str)
-        )
-
-    feature_names = list(X.columns)
-
-    unique_classes = np.unique(y)
-
-    if len(unique_classes) < 2:
-        raise HTTPException(
-            status_code=400,
-            detail="Target must contain at least two classes.",
-        )
-
-    # Train/test split
-    try:
-
-        X_train, X_test, y_train, y_test = train_test_split(
-            X,
-            y,
-            test_size=0.2,
-            random_state=42,
-            stratify=y,
-        )
-
-    except ValueError:
-
-        X_train, X_test, y_train, y_test = train_test_split(
-            X,
-            y,
-            test_size=0.2,
-            random_state=42,
-        )
+    unique_classes = np.arange(len(class_names))
+    X_train, X_test = X.loc[train_ids], X.loc[test_ids]
+    y_train, y_test = y[train_ids], y[test_ids]
 
     # Decision Tree
     model = DecisionTreeClassifier(
@@ -612,13 +603,6 @@ async def train_model(
     training_started = perf_counter()
     model.fit(X_train, y_train)
     training_time_ms = (perf_counter() - training_started) * 1000
-
-    # Save the latest trained model for /predict
-    MODEL_STATE["model"] = model
-    MODEL_STATE["feature_names"] = feature_names
-    MODEL_STATE["feature_encoders"] = feature_encoders
-    MODEL_STATE["target_encoder"] = target_encoder
-    MODEL_STATE["task"] = "classification"
 
     predictions = model.predict(X_test)
 
@@ -664,24 +648,6 @@ async def train_model(
         )
     )
 
-    # Class names
-    if target_encoder is not None:
-
-        class_names = [
-            str(x)
-            for x in target_encoder.classes_
-        ]
-
-    else:
-
-        class_names = [
-            str(x)
-            for x in sorted(unique_classes)
-        ]
-
-    # Save class names for /predict
-    MODEL_STATE["class_names"] = class_names
-
     # Confusion matrix
     cm = confusion_matrix(
         y_test,
@@ -689,6 +655,7 @@ async def train_model(
         labels=list(range(len(class_names))),
     )
     per_class_metrics = []
+    threshold_curves = []
     test_probabilities = model.predict_proba(X_test)
     for index, class_name in enumerate(class_names):
         true_positive = int(cm[index, index])
@@ -716,6 +683,14 @@ async def train_model(
             if len(np.unique(class_targets)) == 2
             else None
         )
+        if class_auc is not None:
+            scores = test_probabilities[:, index]
+            fpr, tpr, _ = roc_curve(class_targets, scores)
+            precision_points, recall_points, _ = precision_recall_curve(class_targets, scores)
+            threshold_curves.append({
+                "label": class_name, "roc": list(zip(fpr.tolist(), tpr.tolist())),
+                "precision_recall": list(zip(recall_points[::-1].tolist(), precision_points[::-1].tolist())),
+            })
         per_class_metrics.append(
             {
                 "class_name": class_name,
@@ -955,6 +930,9 @@ async def train_model(
 
     return {
         "task": "classification",
+        "model_id": save_model(model, feature_names, feature_encoders, class_names, "classification"),
+        "depth_curve": depth_scores(model, X_train, y_train, X_test, y_test, class_names),
+        "threshold_curves": threshold_curves,
         "dataset": {
             "filename": file.filename,
             "rows": int(len(df)),
@@ -963,7 +941,7 @@ async def train_model(
             "target": target,
             "train_rows": int(len(X_train)),
             "test_rows": int(len(X_test)),
-            "rows_data": df.to_dict(orient="records"),
+            **feature_context(X_train, df, feature_encoders),
             "imputation": {
                 "strategy": imputation_strategy,
                 "imputed_cells": sum(item["count"] for item in imputed_counts.values()),

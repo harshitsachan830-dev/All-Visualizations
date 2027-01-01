@@ -2,24 +2,25 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Visualization3D from "./Visualization3D.jsx";
 import { API_BASE_URL } from "./api.js";
 
-const CLASS_COLORS = ["#16a765", "#2583f5", "#ef4444", "#8b5cf6", "#f59e0b"];
+import { CLASS_COLORS, continuousColor, TargetScale, PredictionLab, RegressionDiagnostics, DepthComparison, ThresholdCurves } from "./Diagnostics.jsx";
 
-const SECTIONS = [
-  ["overview", "Overview", "⌂"],
-  ["preparation", "Data Preparation", "▤"],
-  ["tree", "3D Tree Visualization", "♧"],
-  ["surface", "3D Surface", "▧"],
-  ["boundary", "2D Decision Boundary", "⌗"],
-  ["structure", "Tree Structure", "⑂"],
-  ["importance", "Feature Importance", "↗"],
-  ["performance", "Performance", "▥"],
-  ["learning", "Learning Curve", "⌁"],
-  ["confusion", "Confusion Matrix", "▦"],
-  ["prediction", "Prediction", "➜"],
-  ["dataset", "Dataset", "▤"],
-  ["hyperparameters", "Hyperparameters", "⚙"],
-  ["guide", "Decision Tree Guide", "✦"],
+const NAV_GROUPS = [
+  ["Data", [["dataset", "Dataset", "▤"]]],
+  ["Explore", [
+    ["tree", "3D Tree Visualization", "♧"], ["surface", "3D Surface", "▧"],
+    ["scatter", "3D Scatter", "◇"], ["boundary", "2D Decision Boundary", "⌗"],
+    ["structure", "Tree Structure", "⑂"], ["importance", "Feature Importance", "↗"],
+  ]],
+  ["Evaluate", [
+    ["performance", "Performance", "▥"], ["learning", "Learning Curve", "⌁"],
+    ["confusion", "Confusion Matrix", "▦"], ["regression", "Regression Diagnostics", "▦"],
+  ]],
+  ["Explain & tune", [
+    ["prediction", "What-if Prediction", "➜"], ["hyperparameters", "Hyperparameters", "⚙"],
+    ["guide", "Decision Tree Guide", "✦"],
+  ]],
 ];
+const SECTIONS = NAV_GROUPS.flatMap(([, links]) => links);
 
 function parseCsvRecords(text) {
   const records = [];
@@ -56,13 +57,13 @@ function percent(value) {
   return value == null ? "n/a" : `${(Number(value) * 100).toFixed(1)}%`;
 }
 
-function MetricCard({ title, value, detail, icon, tone = "green", time = false }) {
+function MetricCard({ title, value, detail, icon, tone = "green", time = false, numeric = false }) {
   return (
     <article className="metric-card">
       <span className={`metric-icon ${tone}`} aria-hidden="true">{icon}</span>
       <div className="metric-copy">
         <span>{title}</span>
-        <strong>{time ? `${Number(value || 0).toFixed(1)} ms` : percent(value)}</strong>
+        <strong>{time ? `${Number(value || 0).toFixed(1)} ms` : numeric ? (value == null ? "n/a" : Number(value).toFixed(3)) : percent(value)}</strong>
         {detail && <small>{detail}</small>}
       </div>
     </article>
@@ -217,13 +218,13 @@ function TreeDiagram({ nodes, maxDepth = Infinity, onSelect, selectedNode }) {
               role={onSelect ? "button" : undefined}
               tabIndex={onSelect ? 0 : undefined}
               onKeyDown={(event) => {
-                if (onSelect && (event.key === "Enter" || event.key === " ")) onSelect(node);
+                if (onSelect && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onSelect(node); }
               }}
             >
               <rect width="122" height="48" rx="9" />
               <text x="61" y="19" className="tree-node-title">{title.slice(0, 22)}</text>
               <text x="61" y="35" className="tree-node-detail">
-                {node.is_leaf ? `${node.samples} samples` : `Gini ${node.gini} · ${node.samples} rows`}
+                {node.is_leaf ? `${node.samples} samples` : `Impurity ${node.gini} · ${node.samples} rows`}
               </text>
             </g>
           );
@@ -235,7 +236,7 @@ function TreeDiagram({ nodes, maxDepth = Infinity, onSelect, selectedNode }) {
   );
 }
 
-function DraggableNodeInformation({ node, classes }) {
+function DraggableNodeInformation({ node, classes, task, criterion }) {
   const workspaceRef = useRef(null);
   const cardRef = useRef(null);
   const dragRef = useRef(null);
@@ -284,7 +285,7 @@ function DraggableNodeInformation({ node, classes }) {
           <button type="button" className="inspector-drag-handle" onPointerDown={beginDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} aria-label="Drag node information panel" title="Drag to move node information">⠿ <span>Move</span></button>
           <button type="button" className="inspector-reset-button" onClick={() => setPosition({ x: null, y: 14 })} aria-label="Reset node information position" title="Reset position">↺</button>
         </div>
-        <NodeInformation node={node} classes={classes} showTitle={false} />
+        <NodeInformation node={node} classes={classes} task={task} criterion={criterion} showTitle={false} />
       </div>
     </div>
   );
@@ -313,75 +314,118 @@ function FeatureBars({ items, compact = false }) {
   );
 }
 
-function ConfusionMatrix({ result, compact = false }) {
+function ConfusionMatrix({ result, onInspect }) {
   const { class_names: classes, confusion_matrix: matrix } = result;
+  const [normalize, setNormalize] = useState(false);
+  const [cell, setCell] = useState(null);
+  const total = matrix.flat().reduce((sum, value) => sum + value, 0);
+  const correct = matrix.reduce((sum, values, index) => sum + (values[index] ?? 0), 0);
+  const matching = cell ? result.confusion_rows.filter((row) => row.actual === cell[0] && row.predicted === cell[1]) : [];
   const maxValue = Math.max(1, ...matrix.flat());
   return (
-    <div className={`confusion-chart ${compact ? "compact" : ""}`}>
-      <span className="matrix-axis-label vertical">Actual</span>
-      <table>
+    <>
+    <div className="diagnostic-switch">
+      <strong>{correct} of {total} held-out predictions correct</strong>
+      <button className="mode-button" aria-pressed={!normalize} onClick={() => setNormalize(false)}>Counts</button>
+      <button className="mode-button" aria-pressed={normalize} onClick={() => setNormalize(true)}>Row percentages</button>
+    </div>
+    <div className="confusion-chart" role="region" aria-label="Confusion matrix" tabIndex={0}>
+      <table aria-label="Actual and predicted class counts">
         <thead>
-          <tr><th /><th colSpan={classes.length}>Predicted label</th></tr>
-          <tr><th /><th>{classes.map((name) => <span key={name}>{name}</span>)}</th></tr>
+          <tr><th /><th colSpan={classes.length} scope="colgroup">Predicted class</th></tr>
+          <tr><th>Actual class</th>{classes.map((name) => <th key={name} scope="col">{name}</th>)}</tr>
         </thead>
         <tbody>
-          {matrix.map((row, rowIndex) => (
-            <tr key={classes[rowIndex]}>
-              <th>{classes[rowIndex]}</th>
+          {matrix.map((row, rowIndex) => {
+            const rowTotal = row.reduce((sum, count) => sum + count, 0) || 1;
+            const colorScale = normalize ? rowTotal : maxValue;
+            return <tr key={classes[rowIndex]}>
+              <th scope="row">{classes[rowIndex]}</th>
               {row.map((value, columnIndex) => (
                 <td
                   key={`${rowIndex}-${columnIndex}`}
                   title={`Actual ${classes[rowIndex]}, predicted ${classes[columnIndex]}: ${value}`}
                   style={{
                     background: rowIndex === columnIndex
-                      ? `rgba(38, 112, 220, ${0.13 + (value / maxValue) * 0.72})`
-                      : `rgba(111, 145, 196, ${0.04 + (value / maxValue) * 0.25})`,
+                      ? `rgba(38, 112, 220, ${0.13 + (value / colorScale) * 0.72})`
+                      : `rgba(111, 145, 196, ${0.04 + (value / colorScale) * 0.25})`,
                   }}
                 >
-                  {value}
+                  <button type="button" className="matrix-cell" aria-pressed={cell?.[0] === rowIndex && cell?.[1] === columnIndex}
+                    aria-label={`Actual ${classes[rowIndex]}, predicted ${classes[columnIndex]}: ${value} rows`}
+                    onClick={() => setCell([rowIndex, columnIndex])}>
+                    {normalize ? percent(value / rowTotal) : value}
+                  </button>
                 </td>
               ))}
-            </tr>
-          ))}
+            </tr>;
+          })}
         </tbody>
       </table>
-      <span className="matrix-axis-label horizontal">Predicted class</span>
     </div>
+    {cell && <div className="matrix-rows">
+      <h3>Actual {classes[cell[0]]} → predicted {classes[cell[1]]}</h3>
+      {matching.length ? (
+        <ul>{matching.map((row) => <li key={row.row_index}><button className="subtle-link" onClick={() => onInspect(row.row_index)}>Inspect row {row.row_index + 1}</button></li>)}</ul>
+      ) : <p>No held-out rows in this cell.</p>}
+    </div>}
+    </>
   );
 }
 
 function LearningCurve({ points, task = "classification" }) {
-  if (!points?.length) return <div className="chart-empty">Train a tree to calculate its learning curve.</div>;
-  const width = 520;
-  const height = 260;
-  const left = 42;
-  const right = 16;
-  const top = 16;
-  const bottom = 42;
+  const plotRef = useRef(null);
+  const [size, setSize] = useState({ width: 900, height: 450 });
+  const hasPoints = Boolean(points?.length);
+
+  useLayoutEffect(() => {
+    const plot = plotRef.current;
+    if (!plot || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = Math.round(entry.contentRect.width);
+      const height = Math.round(entry.contentRect.height);
+      if (width > 0 && height > 0) setSize({ width, height });
+    });
+    observer.observe(plot);
+    return () => observer.disconnect();
+  }, [hasPoints]);
+
+  if (!hasPoints) return <div className="chart-empty">Train a tree to calculate its learning curve.</div>;
+  const { width, height } = size;
+  const left = 54;
+  const right = 26;
+  const top = 24;
+  const bottom = 64;
   const plotWidth = width - left - right;
   const plotHeight = height - top - bottom;
-  const maxRows = Math.max(...points.map((point) => point.training_rows), 1);
-  const x = (value) => left + (value / maxRows) * plotWidth;
+  const rowCounts = [...new Set(points.map((point) => point.training_rows))];
+  const minRows = Math.min(...rowCounts);
+  const maxRows = Math.max(...rowCounts);
+  const tickInterval = Math.max(1, Math.ceil(rowCounts.length / Math.max(1, Math.floor(plotWidth / 48))));
+  const x = (value) => left + (maxRows === minRows ? 0.5 : (value - minRows) / (maxRows - minRows)) * plotWidth;
   const scoreValues = points.flatMap((point) => [Number(point.training_score), Number(point.validation_score)]).filter(Number.isFinite);
-  const scoreMin = task === "regression" ? Math.min(-1, Math.floor(Math.min(...scoreValues, 0) * 10) / 10) : 0.5;
+  const scoreMin = task === "regression" ? Math.min(-1, Math.floor(Math.min(...scoreValues, 0) * 10) / 10) : Math.min(0.5, Math.floor(Math.min(...scoreValues, 1) * 10) / 10);
   const scoreMax = Math.max(1, Math.ceil(Math.max(...scoreValues, 1) * 10) / 10);
   const y = (value) => top + ((scoreMax - Number(value)) / (scoreMax - scoreMin || 1)) * plotHeight;
   const path = (key) => points.map((point, index) => `${index ? "L" : "M"} ${x(point.training_rows)} ${y(point[key])}`).join(" ");
   return (
     <div className="learning-chart">
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Training and validation learning curve">
+      <svg ref={plotRef} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Training and validation learning curve">
         {Array.from({ length: 6 }, (_, index) => scoreMin + ((scoreMax - scoreMin) * index) / 5).map((score) => (
           <g key={score}>
             <line className="chart-grid-line" x1={left} x2={width - right} y1={y(score)} y2={y(score)} />
             <text className="chart-tick" x={left - 7} y={y(score) + 4} textAnchor="end">{score.toFixed(1)}</text>
           </g>
         ))}
+        {rowCounts.filter((_, index) => index % tickInterval === 0).map((count) => (
+          <text key={count} className="chart-tick" x={x(count)} y={height - bottom + 23} textAnchor="middle">{count}</text>
+        ))}
         <path d={path("training_score")} className="learning-line train" />
         <path d={path("validation_score")} className="learning-line validation" />
         {points.map((point) => (
           <g key={point.training_rows}>
-            <circle className="learning-dot train" cx={x(point.training_rows)} cy={y(point.training_score)} r="4" />
-            <circle className="learning-dot validation" cx={x(point.training_rows)} cy={y(point.validation_score)} r="4" />
+            <circle className="learning-dot train" cx={x(point.training_rows)} cy={y(point.training_score)} r="5"><title>{point.training_rows} rows · training {point.training_score} · held-out {point.validation_score}</title></circle>
+            <circle className="learning-dot validation" cx={x(point.training_rows)} cy={y(point.validation_score)} r="5"><title>{point.training_rows} rows · training {point.training_score} · held-out {point.validation_score}</title></circle>
           </g>
         ))}
         <text className="chart-axis-title" x={left + plotWidth / 2} y={height - 8} textAnchor="middle">Training size (rows) · {task === "regression" ? "R²" : "accuracy"}</text>
@@ -394,8 +438,20 @@ function LearningCurve({ points, task = "classification" }) {
   );
 }
 
+function ProjectionSettings({ dataset, features }) {
+  const fixed = Object.entries(dataset.feature_defaults_display ?? {}).filter(([name]) => !features.includes(name));
+  if (!fixed.length) return null;
+  return (
+    <details className="projection-settings">
+      <summary>Other features held fixed</summary>
+      <p>Regions use these training-set defaults. Points retain their observed values.</p>
+      <dl>{fixed.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{typeof value === "number" ? Number(value.toPrecision(4)) : value}</dd></div>)}</dl>
+    </details>
+  );
+}
+
 function BoundaryPlot({ result, features }) {
-  if (!features[0] || !features[1]) return <div className="chart-empty">Select two numeric features in the sidebar.</div>;
+  if (!features[0] || !features[1]) return <div className="chart-empty">Select two numeric features in Hyperparameters.</div>;
   const rows = result.dataset.rows_data.filter((row) =>
     Number.isFinite(Number(row[features[0]])) &&
     Number.isFinite(Number(row[features[1]])),
@@ -414,10 +470,11 @@ function BoundaryPlot({ result, features }) {
   const sx = (value) => pad.left + ((Number(value) - xMin) / (xMax - xMin || 1)) * (width - pad.left - pad.right);
   const sy = (value) => height - pad.bottom - ((Number(value) - yMin) / (yMax - yMin || 1)) * (height - pad.top - pad.bottom);
   const colors = Object.fromEntries(result.class_names.map((name, index) => [name, CLASS_COLORS[index % CLASS_COLORS.length]]));
-  const defaults = Object.fromEntries(result.dataset.features.map((feature) => {
-    const values = result.dataset.rows_data.map((row) => Number(row[feature])).filter(Number.isFinite).sort((a, b) => a - b);
-    return [feature, values[Math.floor(values.length / 2)] ?? 0];
-  }));
+  const defaults = result.dataset.feature_defaults;
+  const regression = result.task === "regression";
+  const targets = regression ? result.dataset.rows_data.map((row) => Number(row[result.dataset.target])) : [];
+  const targetMin = regression ? Math.min(...targets) : 0;
+  const targetMax = regression ? Math.max(...targets) : 1;
   const nodeMap = new Map(result.tree.map((node) => [node.id, node]));
   const cells = [];
   const columns = 24;
@@ -437,7 +494,7 @@ function BoundaryPlot({ result, features }) {
       cells.push({
         x: pad.left + (ix / columns) * (width - pad.left - pad.right),
         y: pad.top + (iy / rowCount) * (height - pad.top - pad.bottom),
-        color: colors[node?.prediction_name] || "#94a3b8",
+        color: regression ? continuousColor(node?.prediction ?? targetMin, targetMin, targetMax) : colors[node?.prediction_name] || "#94a3b8",
         key: `${ix}-${iy}`,
       });
     }
@@ -447,25 +504,19 @@ function BoundaryPlot({ result, features }) {
       <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Decision boundary for ${features[0]} and ${features[1]}`}>
         <rect className="plot-background" x={pad.left} y={pad.top} width={width - pad.left - pad.right} height={height - pad.top - pad.bottom} />
         {cells.map((cell) => <rect key={cell.key} x={cell.x} y={cell.y} width={(width - pad.left - pad.right) / columns + 0.3} height={(height - pad.top - pad.bottom) / rowCount + 0.3} fill={cell.color} fillOpacity="0.17" />)}
-        {result.tree.filter((node) => !node.is_leaf).map((node) => {
-          const color = colors[node.prediction_name] || "#71809a";
-          if (node.feature === features[0]) return <line key={node.id} className="boundary-split" x1={sx(node.threshold)} x2={sx(node.threshold)} y1={pad.top} y2={height - pad.bottom} stroke={color} />;
-          if (node.feature === features[1]) return <line key={node.id} className="boundary-split" x1={pad.left} x2={width - pad.right} y1={sy(node.threshold)} y2={sy(node.threshold)} stroke={color} />;
-          return null;
-        })}
-        {rows.map((row, index) => <circle key={index} cx={sx(row[features[0]])} cy={sy(row[features[1]])} r="2.5" fill={colors[String(row[result.dataset.target])] || "#64748b"} fillOpacity="0.8" />)}
+        {rows.map((row, index) => <circle key={index} cx={sx(row[features[0]])} cy={sy(row[features[1]])} r="2.5" fill={regression ? continuousColor(row[result.dataset.target], targetMin, targetMax) : colors[String(row[result.dataset.target])] || "#64748b"} fillOpacity="0.8" />)}
         <text className="chart-axis-title" x={(pad.left + width - pad.right) / 2} y={height - 11} textAnchor="middle">{features[0]}</text>
         <text className="chart-axis-title" transform={`translate(15 ${(pad.top + height - pad.bottom) / 2}) rotate(-90)`} textAnchor="middle">{features[1]}</text>
       </svg>
-      <div className="chart-legend">
-        {result.class_names.map((name) => <span key={name}><i style={{ background: colors[name] }} />{name}</span>)}
-      </div>
+      {regression ? <TargetScale min={targetMin} max={targetMax} label={result.dataset.target} /> :
+        <div className="chart-legend">{result.class_names.map((name) => <span key={name}><i style={{ background: colors[name] }} />{name}</span>)}</div>}
+      <ProjectionSettings dataset={result.dataset} features={features.slice(0, 2)} />
     </div>
   );
 }
 
 function App() {
-  const [section, setSection] = useState("overview");
+  const [section, setSection] = useState("tree");
   const [theme, setTheme] = useState(() => window.localStorage.getItem("modelmind-theme") || "light");
   const [file, setFile] = useState(null);
   const [selectedDataset, setSelectedDataset] = useState("iris");
@@ -486,12 +537,9 @@ function App() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [viewMode, setViewMode] = useState("tree");
   const [plotFeatures, setPlotFeatures] = useState([]);
   const [selectedNode, setSelectedNode] = useState(null);
-  const [predictionRowIndex, setPredictionRowIndex] = useState("0");
-  const [prediction, setPrediction] = useState(null);
-  const [predictionLoading, setPredictionLoading] = useState(false);
+  const [predictionRowIndex, setPredictionRowIndex] = useState(0);
 
   useEffect(() => {
     window.localStorage.setItem("modelmind-theme", theme);
@@ -518,8 +566,8 @@ function App() {
     setFile(selected);
     setSelectedDataset("custom");
     setResult(null);
-    setPrediction(null);
-    setSection("preparation");
+    setPredictionRowIndex(0);
+    setSection("dataset");
     setError("");
     try {
       const parsed = parseCsvRecords(await selected.text());
@@ -533,7 +581,6 @@ function App() {
   };
 
   const loadSampleDataset = async (name) => {
-    setSelectedDataset(name);
     setError("");
     setLoading(true);
     try {
@@ -544,6 +591,8 @@ function App() {
       const sampleFile = new File([blob], filename, { type: "text/csv" });
       const parsed = parseCsvRecords(await sampleFile.text());
       const sampleTarget = name === "house-prices" ? "price_lakhs" : "target";
+      setSelectedDataset(name);
+      setResult(null);
       setFile(sampleFile);
       setCsvPreview({ headers: parsed.headers, rows: parsed.rows });
       setTarget(sampleTarget);
@@ -551,6 +600,7 @@ function App() {
       await train(sampleFile, sampleTarget, "auto");
     } catch (loadError) {
       setError(loadError.message);
+    } finally {
       setLoading(false);
     }
   };
@@ -596,14 +646,15 @@ function App() {
       setResult(data);
       if (data.complexity?.requested_criterion) setCriterion(data.complexity.requested_criterion);
       if (data.task === "regression") setClassWeight("none");
-      setSection("overview");
-      setViewMode("tree");
+      setSection("tree");
       setSelectedNode(data.tree.find((node) => node.id === 0) || null);
-      setPrediction(null);
+      setPredictionRowIndex(0);
       const numeric = data.dataset.features.filter((feature) =>
         data.dataset.rows_data.some((row) => row[feature] !== "" && row[feature] != null && Number.isFinite(Number(row[feature]))),
       );
-      setPlotFeatures(numeric.slice(0, 3));
+      setPlotFeatures((current) => numeric.slice(0, 3).map((feature, axis) =>
+        datasetFile === file && numeric.includes(current[axis]) ? current[axis] : feature,
+      ));
     } catch (trainError) {
       setError(trainError.message);
     } finally {
@@ -614,9 +665,10 @@ function App() {
   useEffect(() => {
     let cancelled = false;
     async function loadDemo() {
+      setLoading(true);
       try {
         const response = await fetch(`${API_BASE_URL}/sample-dataset?name=iris`);
-        if (!response.ok) return;
+        if (!response.ok) throw new Error("The Iris sample could not load.");
         const blob = await response.blob();
         const demoFile = new File([blob], "iris.csv", { type: "text/csv" });
         if (cancelled) return;
@@ -626,8 +678,10 @@ function App() {
         setCsvPreview({ headers: parsed.headers, rows: parsed.rows });
         setTarget("target");
         await train(demoFile, "target");
-      } catch {
-        // The empty state remains useful when the API is not running yet.
+      } catch (failure) {
+        if (!cancelled) setError(failure.message + " Use Load Iris demo to try again.");
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     }
     loadDemo();
@@ -638,36 +692,16 @@ function App() {
 
   const selectNode = useCallback((node) => setSelectedNode(node), []);
 
-  const tracePrediction = async () => {
-    if (!result) return;
-    const row = result.dataset.rows_data[Number(predictionRowIndex)];
-    if (!row) {
-      setError("Choose a valid dataset row.");
-      return;
-    }
-    setPredictionLoading(true);
-    setError("");
-    try {
-      const features = Object.fromEntries(result.dataset.features.map((feature) => [feature, row[feature]]));
-      const response = await fetch(`${API_BASE_URL}/predict`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ features }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Could not trace this prediction.");
-      setPrediction(data);
-    } catch (predictionError) {
-      setError(predictionError.message);
-    } finally {
-      setPredictionLoading(false);
-    }
+  const inspectRow = (index) => {
+    setPredictionRowIndex(index);
+    setSection("prediction");
   };
 
   const downloadReport = () => {
     if (!result) return;
     const report = {
       dataset: result.dataset.filename,
+      task: result.task,
       target: result.dataset.target,
       rows: result.dataset.rows,
       features: result.dataset.features,
@@ -679,14 +713,14 @@ function App() {
     };
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }));
-    link.download = `${file?.name.replace(/\.csv$/i, "") || "decision-tree"}-report.json`;
+    link.download = result.dataset.filename.replace(/\.csv$/i, "") + "-report.json";
     link.click();
     URL.revokeObjectURL(link.href);
   };
 
-  const sectionTitle = SECTIONS.find(([id]) => id === section)?.[1] || "Overview";
-  const main3DMode = section === "tree" ? "tree" : viewMode === "scatter" ? "scatter" : "surface";
-  const selectedFeatures = section === "boundary" ? plotFeatures.slice(0, 2) : plotFeatures.slice(0, 3);
+  const isRegression = result?.task === "regression";
+  const sectionTitle = SECTIONS.find(([id]) => id === section)?.[1] || "Decision Tree";
+
 
   return (
     <div className={`dashboard-shell ${theme === "dark" ? "theme-dark" : ""}`}>
@@ -697,75 +731,19 @@ function App() {
         </div>
 
         <nav className="sidebar-navigation" aria-label="Model visualization sections">
-          {SECTIONS.map(([id, label, icon]) => (
-            <button key={id} type="button" className={`nav-item ${section === id ? "active" : ""}`} aria-current={section === id ? "page" : undefined} onClick={() => setSection(id)}>
-              <span className="nav-icon" aria-hidden="true">{icon}</span>
-              <span>{label}</span>
-            </button>
+          {NAV_GROUPS.map(([group, links]) => (
+            <div className="nav-group" key={group}>
+              <span className="nav-group-label">{group}</span>
+              {links.filter(([id]) => id === "confusion" ? !isRegression : id === "regression" ? isRegression : true).map(([id, label, icon]) => (
+                <button key={id} type="button" className={`nav-item ${section === id ? "active" : ""}`}
+                  aria-label={label} title={label} aria-current={section === id ? "page" : undefined} onClick={() => setSection(id)}>
+                  <span className="nav-icon" aria-hidden="true">{icon}</span><span>{label}</span>
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
-        <section className="sidebar-settings" aria-label="Dataset and training settings">
-          <div className="sidebar-settings-title">Dataset</div>
-          <select className="sidebar-input" aria-label="Choose a built-in dataset" value={selectedDataset === "custom" ? "custom" : selectedDataset} onChange={(event) => { if (event.target.value !== "custom") loadSampleDataset(event.target.value); }}>
-            <option value="iris">Iris · classification</option>
-            <option value="house-prices">House prices · regression</option>
-            {selectedDataset === "custom" && <option value="custom">{file?.name || "Uploaded CSV"}</option>}
-          </select>
-          <input id="dataset-upload" className="visually-hidden" type="file" accept=".csv,text/csv" onChange={handleFile} />
-          <label className="dataset-upload-button" htmlFor="dataset-upload">Upload your CSV</label>
-          <label className="control-label" htmlFor="target-column">Target column</label>
-          <input id="target-column" className="sidebar-input" value={target} onChange={(event) => setTarget(event.target.value)} placeholder="e.g. Result" />
-          <label className="control-label" htmlFor="model-type">Tree task</label>
-          <select id="model-type" className="sidebar-input" value={modelType} onChange={(event) => { const next = event.target.value; setModelType(next); setCriterion(next === "regression" ? "squared_error" : "gini"); }}>
-            <option value="auto">Auto-detect</option>
-            <option value="classification">Classification</option>
-            <option value="regression">Regression</option>
-          </select>
-
-          {result && (
-            <>
-              <div className="sidebar-settings-title feature-settings-title">Features (3D)</div>
-              {[0, 1, 2].map((axis) => (
-                <label className="axis-control" key={axis}>
-                  <span>{["X axis", "Y axis", "Z axis"][axis]}</span>
-                  <select
-                    value={plotFeatures[axis] || ""}
-                    onChange={(event) => updatePlotFeature(axis, event.target.value)}
-                    disabled={!numericFeatures.length}
-                  >
-                    {numericFeatures.map((feature) => <option value={feature} key={feature}>{feature}</option>)}
-                  </select>
-                </label>
-              ))}
-            </>
-          )}
-
-          <div className="sidebar-settings-title feature-settings-title">Tree Settings</div>
-          <label className="control-label" htmlFor="max-depth">Max depth</label>
-          <input id="max-depth" className="sidebar-input" type="number" min="1" max="20" value={maxDepth} onChange={(event) => setMaxDepth(Math.min(20, Math.max(1, Number(event.target.value))))} />
-        <label className="control-label" htmlFor="criterion">Split quality (criterion)</label>
-        <select id="criterion" className="sidebar-input" value={criterion} onChange={(event) => setCriterion(event.target.value)}>{(modelType === "regression" || result?.task === "regression") ? <><option value="squared_error">Squared error</option><option value="friedman_mse">Friedman MSE</option><option value="absolute_error">Absolute error</option><option value="poisson">Poisson</option></> : <><option value="gini">Gini impurity</option><option value="entropy">Entropy</option><option value="log_loss">Log loss</option></>}</select>
-        <label className="control-label" htmlFor="splitter">Split strategy</label>
-        <select id="splitter" className="sidebar-input" value={splitter} onChange={(event) => setSplitter(event.target.value)}><option value="best">Best split</option><option value="random">Random candidate</option></select>
-        <label className="control-label" htmlFor="min-split">Minimum samples to split</label>
-        <input id="min-split" className="sidebar-input" type="number" min="2" value={minSamplesSplit} onChange={(event) => setMinSamplesSplit(Math.max(2, Number(event.target.value)))} />
-          <label className="control-label" htmlFor="min-leaf">Minimum samples per leaf</label>
-          <input id="min-leaf" className="sidebar-input" type="number" min="1" value={minSamplesLeaf} onChange={(event) => setMinSamplesLeaf(Math.max(1, Number(event.target.value)))} />
-        <label className="control-label" htmlFor="max-leaf-nodes">Maximum leaf nodes (0 = unlimited)</label>
-        <input id="max-leaf-nodes" className="sidebar-input" type="number" min="0" value={maxLeafNodes} onChange={(event) => setMaxLeafNodes(Math.max(0, Number(event.target.value)))} />
-        <label className="control-label" htmlFor="max-features">Features considered per split</label>
-        <select id="max-features" className="sidebar-input" value={maxFeatures} onChange={(event) => setMaxFeatures(event.target.value)}><option value="all">All features</option><option value="sqrt">Square root</option><option value="log2">Log₂</option></select>
-        {!(modelType === "regression" || result?.task === "regression") && <><label className="control-label" htmlFor="class-weight">Class balancing</label>
-        <select id="class-weight" className="sidebar-input" value={classWeight} onChange={(event) => setClassWeight(event.target.value)}><option value="none">No weighting</option><option value="balanced">Balanced classes</option></select></>}
-        <label className="control-label" htmlFor="min-impurity">Minimum impurity decrease</label>
-        <input id="min-impurity" className="sidebar-input" type="number" min="0" step="0.001" value={minImpurityDecrease} onChange={(event) => setMinImpurityDecrease(Math.max(0, Number(event.target.value)))} />
-          <label className="control-label" htmlFor="pruning-alpha">Pruning alpha</label>
-          <input id="pruning-alpha" className="sidebar-input" type="number" min="0" step="0.001" value={ccpAlpha} onChange={(event) => setCcpAlpha(Math.max(0, Number(event.target.value)))} />
-          <button className="update-button" type="button" onClick={() => train()} disabled={loading}>
-            {loading ? "Training…" : result ? "Update Visualization" : "Train Tree"}
-          </button>
-        </section>
       </aside>
 
       <main className="dashboard-main">
@@ -773,7 +751,7 @@ function App() {
           <div className="page-brand">
             <span className="page-brand-icon">♧</span>
             <div>
-              <h1>{section === "overview" ? "Decision Tree Visualization" : section === "surface" ? (viewMode === "scatter" ? "3D Scatter" : "3D Surface") : sectionTitle}</h1>
+              <h1>{sectionTitle}</h1>
               <p>Explore how your Decision Tree learns, splits the feature space, and makes predictions.</p>
             </div>
           </div>
@@ -782,11 +760,7 @@ function App() {
               <span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span><span>{theme === "dark" ? "Light" : "Dark"}</span>
             </button>
             {["tree", "surface", "scatter"].map((mode) => (
-              <button key={mode} type="button" className={`mode-button ${viewMode === mode ? "active" : ""}`} onClick={() => {
-                setViewMode(mode);
-                if (mode === "tree") setSection("tree");
-                else setSection("surface");
-              }}>
+              <button key={mode} type="button" className={`mode-button ${section === mode ? "active" : ""}`} aria-pressed={section === mode} onClick={() => setSection(mode)}>
                 {mode === "tree" ? "♧  3D Tree" : mode === "surface" ? "▧  3D Surface" : "◇  3D Scatter"}
               </button>
             ))}
@@ -795,115 +769,102 @@ function App() {
         </header>
 
         {error && <div className="error-banner" role="alert">{error}</div>}
+        {loading && <p className="model-progress" role="status">Loading data and fitting the decision tree…</p>}
+        {result && <div className="active-model-bar">
+          <span><strong>{result.dataset.filename}</strong> · {isRegression ? "Regression" : "Classification"} · target: {result.dataset.target}</span>
+          <span>{result.dataset.train_rows} training rows · {result.dataset.test_rows} held-out rows</span>
+          {section === "tree" && <button className="subtle-link" onClick={() => inspectRow(result.confusion_rows[0]?.row_index ?? result.evaluation_rows?.[0]?.row_index ?? 0)}>Trace a prediction</button>}
+        </div>}
 
-        {!result && !["preparation", "guide"].includes(section) ? (
+        {!result && !["dataset", "guide"].includes(section) ? (
           <section className="welcome-panel">
             <div className="welcome-icon">◇</div>
             <span className="section-eyebrow">INTERACTIVE MODEL EXPLORER</span>
             <h2>Your Decision Tree workspace</h2>
-            <p>Choose a classification CSV from the left panel, confirm its target column, and train a tree to explore the visualizations and evaluation metrics.</p>
-            <button type="button" className="primary-button" onClick={() => document.getElementById("dataset-upload")?.click()}>Choose a dataset</button>
+            <p>Open Dataset to choose a sample or upload a CSV, then train a tree to explore its predictions.</p>
+            <div className="diagnostic-switch">
+              <button type="button" className="primary-button" onClick={() => setSection("dataset")}>Choose a dataset</button>
+              <button type="button" className="secondary-button" disabled={loading} onClick={() => loadSampleDataset("iris")}>Load Iris demo</button>
+            </div>
           </section>
         ) : (
           <>
             {section === "guide" && <DecisionTreeGuide maxDepth={maxDepth} setMaxDepth={setMaxDepth} result={result} file={file} loading={loading} onTrain={train} />}
-            {section === "preparation" && (
+            {section === "dataset" && (
               <DataPreparation
                 file={file}
+                selectedDataset={selectedDataset}
+                onSelectDataset={loadSampleDataset}
+                onUpload={handleFile}
+                modelType={modelType}
+                onModelTypeChange={(next) => {
+                  setModelType(next);
+                  setCriterion(next === "regression" ? "squared_error" : "gini");
+                }}
                 preview={csvPreview}
                 target={target}
                 setTarget={setTarget}
                 strategy={imputationStrategy}
                 setStrategy={setImputationStrategy}
-                onChooseFile={() => document.getElementById("dataset-upload")?.click()}
                 onTrain={() => train()}
                 loading={loading}
                 existingResult={result}
               />
             )}
             {result && <>
-            {section === "overview" && (
-              <div className="overview-page">
-                <section className="metric-strip" aria-label="Model performance summary">
-                  {result.task === "regression" ? <>
-                    <MetricCard title="R² score" value={result.metrics.r2} icon="✦" tone="green" />
-                    <MetricCard title="MAE" value={result.metrics.mae} icon="↔" tone="blue" />
-                    <MetricCard title="RMSE" value={result.metrics.rmse} icon="⌁" tone="purple" />
-                    <MetricCard title="Validation R²" value={result.metrics.validation_r2} icon="↗" tone="orange" />
-                  </> : <>
-                    <MetricCard title="Accuracy" value={result.metrics.accuracy} icon="✦" tone="green" />
-                    <MetricCard title="Precision" value={result.metrics.precision} icon="▥" tone="blue" />
-                    <MetricCard title="Recall" value={result.metrics.recall} icon="↗" tone="purple" />
-                    <MetricCard title="F1 Score" value={result.metrics.f1} icon="↗" tone="orange" />
-                  </>}
-                  <MetricCard title="Training Time" value={result.metrics.training_time_ms} icon="◷" tone="red" time />
-                </section>
-
-                <div className="reference-hero-grid">
-                  <section className="panel surface-panel reference-canvas-panel">
-                    <div className="panel-heading"><div><h2>3D Decision Tree</h2><p>Each node is a split; the path and colored regions explain the model in feature space.</p></div><div className="inline-mode-switch">{["tree", "surface", "scatter"].map((mode) => <button type="button" key={mode} className={viewMode === mode ? "active" : ""} onClick={() => setViewMode(mode)}>{mode === "tree" ? "3D Tree" : mode === "surface" ? "3D Surface" : "3D Scatter"}</button>)}</div></div>
-                    <Visualization3D mode={viewMode} dark={theme === "dark"} nodes={result.tree} rows={result.dataset.rows_data} features={plotFeatures} allFeatures={result.dataset.features} target={result.dataset.target} classNames={result.class_names} selectedNode={selectedNode?.id} onSelectNode={selectNode} />
-                    <div className="surface-axis-legend">{result.class_names.map((name, index) => <span key={name}><i className="axis-dot" style={{ background: CLASS_COLORS[index % CLASS_COLORS.length] }} />{name}</span>)}</div>
-                  </section>
-                  <aside className="reference-side-rail">
-                    <NodeInformation node={selectedNode} classes={result.class_names} />
-                    <TreeControls
-                      result={result} file={file} loading={loading} onTrain={train}
-                      maxDepth={maxDepth} setMaxDepth={setMaxDepth}
-                      criterion={criterion} setCriterion={setCriterion} splitter={splitter} setSplitter={setSplitter}
-                      minSamplesSplit={minSamplesSplit} setMinSamplesSplit={setMinSamplesSplit}
-                      minSamplesLeaf={minSamplesLeaf} setMinSamplesLeaf={setMinSamplesLeaf}
-                      maxLeafNodes={maxLeafNodes} setMaxLeafNodes={setMaxLeafNodes}
-                      maxFeatures={maxFeatures} setMaxFeatures={setMaxFeatures}
-                      classWeight={classWeight} setClassWeight={setClassWeight}
-                      minImpurityDecrease={minImpurityDecrease} setMinImpurityDecrease={setMinImpurityDecrease}
-                      ccpAlpha={ccpAlpha} setCcpAlpha={setCcpAlpha}
-                      features={plotFeatures}
-                    />
-                  </aside>
-                </div>
-
-                <div className="overview-bottom-grid">
-                  <section className="panel chart-panel"><div className="panel-heading"><div><h2>2D Decision Boundary</h2><p>{plotFeatures.slice(0, 2).join(" vs ")}</p></div><button className="subtle-link" type="button" onClick={() => setSection("boundary")}>Open</button></div><BoundaryPlot result={result} features={plotFeatures} /></section>
-                  <section className="panel chart-panel"><div className="panel-heading"><div><h2>Feature Importance</h2><p>Relative contribution to tree splits.</p></div><button className="subtle-link" type="button" onClick={() => setSection("importance")}>Open</button></div><FeatureBars items={result.feature_importance.slice(0, 5)} compact /></section>
-                  {result.task !== "regression" && <section className="panel chart-panel"><div className="panel-heading"><div><h2>Confusion Matrix</h2><p>Held-out test rows.</p></div><button className="subtle-link" type="button" onClick={() => setSection("confusion")}>Open</button></div><ConfusionMatrix result={result} compact /></section>}
-                  <section className="panel chart-panel learning-preview"><div className="panel-heading"><div><h2>Learning Curve</h2><p>Training and validation {result.task === "regression" ? "R²" : "accuracy"}.</p></div><button className="subtle-link" type="button" onClick={() => setSection("learning")}>Open</button></div><LearningCurve points={result.learning_curve} task={result.task} /></section>
-                </div>
-                <section className="panel overview-features"><div className="features-summary"><div><h2>Dataset Overview</h2><p>{result.dataset.filename} · {result.dataset.rows} rows · {result.dataset.columns} columns · target <strong>{result.dataset.target}</strong></p></div><button className="subtle-link" type="button" onClick={() => setSection("dataset")}>Explore dataset</button></div><div className="feature-chip-list">{result.dataset.features.map((feature) => <span key={feature}>{feature}</span>)}</div></section>
-              </div>
-            )}
-
             {section === "tree" && (
               <section className="panel focused-panel tree-visualization-panel">
                 <div className="panel-heading"><div><h2>3D Decision Tree</h2><p>Drag to orbit · scroll to zoom · double-click a node to inspect it.</p></div><span className="model-pill">{result.complexity.actual_depth} levels · {result.complexity.node_count} nodes</span></div>
-                <Visualization3D mode="tree" dark={theme === "dark"} nodes={result.tree} classNames={result.class_names} selectedNode={selectedNode?.id} onSelectNode={selectNode} />
-                {selectedNode && <NodeInformation node={selectedNode} classes={result.class_names} />}
+                <Visualization3D fallbackLabel="Open 2D tree structure" onFallback={() => setSection("structure")} mode="tree" task={result.task} dark={theme === "dark"} nodes={result.tree} classNames={result.class_names} selectedNode={selectedNode?.id} onSelectNode={selectNode} />
+                {selectedNode && <NodeInformation node={selectedNode} classes={result.class_names} task={result.task} criterion={result.complexity.requested_criterion} />}
               </section>
             )}
 
-            {section === "surface" && (
-              <section className="panel focused-panel feature-space-panel"><div className="panel-heading"><div><h2>{viewMode === "scatter" ? "3D Scatter Plot" : "3D Decision Regions"}</h2><p>{viewMode === "scatter" ? "Each sphere is one row, colored by its observed class. Drag to rotate; scroll to zoom." : "Transparent colored blocks show the model’s predicted class; spheres show observed rows."}</p></div></div><div className="surface-control-strip">{[0, 1, 2].map((axis) => <label key={axis}>{["X axis", "Y axis", "Z axis"][axis]}<select value={plotFeatures[axis] || ""} onChange={(event) => updatePlotFeature(axis, event.target.value)}>{numericFeatures.map((feature) => <option key={feature}>{feature}</option>)}</select></label>)}</div><Visualization3D mode={viewMode === "scatter" ? "scatter" : "surface"} dark={theme === "dark"} nodes={result.tree} rows={result.dataset.rows_data} features={plotFeatures} allFeatures={result.dataset.features} target={result.dataset.target} classNames={result.class_names} /><div className="surface-class-legend"><strong>{viewMode === "scatter" ? "Observed class" : "Predicted region · observed sample"}</strong>{result.class_names.map((name, index) => <span key={name}><i style={{ background: CLASS_COLORS[index % CLASS_COLORS.length] }} />{name}</span>)}</div></section>
+            {(section === "surface" || section === "scatter") && (
+              <section className="panel focused-panel feature-space-panel">
+                <SectionHeading title={section === "scatter" ? "3D Scatter Plot" : "3D Decision Regions"}
+                  detail={section === "scatter" ? "Points show observed rows. Drag to rotate or scroll to zoom." : "Colored volumes show model predictions. Points show observed rows."}
+                  action={<button className="subtle-link" onClick={() => setSection("hyperparameters")}>Change plot features</button>} />
+                {plotFeatures.slice(0, 3).filter(Boolean).length < 3 ? <p className="chart-empty">Choose three numeric plot features in Hyperparameters or open the 2D feature view.</p> : (
+                  <Visualization3D mode={section} dark={theme === "dark"} nodes={result.tree} rows={result.dataset.rows_data}
+                    features={plotFeatures} featureDefaults={result.dataset.feature_defaults}
+                    target={result.dataset.target} task={result.task} classNames={result.class_names}
+                    fallbackLabel="Open 2D feature view" onFallback={() => setSection("boundary")} />
+                )}
+                {isRegression ? <TargetScale min={Math.min(...result.dataset.rows_data.map((row) => Number(row[result.dataset.target])))}
+                  max={Math.max(...result.dataset.rows_data.map((row) => Number(row[result.dataset.target])))} label={result.dataset.target} /> :
+                  <div className="surface-class-legend">{result.class_names.map((name, index) => <span key={name}><i style={{ background: CLASS_COLORS[index % CLASS_COLORS.length] }} />{name}</span>)}</div>}
+                {section === "surface" && <ProjectionSettings dataset={result.dataset} features={plotFeatures.slice(0, 3)} />}
+              </section>
             )}
 
             {section === "boundary" && (
-              <section className="panel focused-panel"><SectionHeading eyebrow="FEATURE SPACE" title="2D Decision Boundary" detail="Colored regions show the model prediction; points show actual dataset rows." /><div className="surface-control-strip two-axis">{[0, 1].map((axis) => <label key={axis}>{axis === 0 ? "X feature" : "Y feature"}<select value={plotFeatures[axis] || ""} onChange={(event) => updatePlotFeature(axis, event.target.value)}>{numericFeatures.map((feature) => <option key={feature}>{feature}</option>)}</select></label>)}</div><BoundaryPlot result={result} features={plotFeatures} /></section>
+              <section className="panel focused-panel"><SectionHeading eyebrow="FEATURE SPACE" title={isRegression ? "2D Prediction Regions" : "2D Decision Boundary"} detail="Region colors show model predictions. Points show observed outcomes." /><button className="subtle-link" type="button" onClick={() => setSection("hyperparameters")}>Change plot features</button><BoundaryPlot result={result} features={plotFeatures} /></section>
             )}
 
             {section === "structure" && (
-              <section className="panel focused-panel structure-view-panel"><SectionHeading eyebrow="MODEL RULES" title="Tree Structure" detail="Select any node to inspect its rule and class distribution. Drag the node information card out of the way to reveal more of the tree." /><div className="structure-view-grid"><TreeDiagram nodes={result.tree} onSelect={setSelectedNode} selectedNode={selectedNode} /><DraggableNodeInformation node={selectedNode || result.tree[0]} classes={result.class_names} /></div></section>
+              <section className="panel focused-panel structure-view-panel"><SectionHeading eyebrow="MODEL RULES" title="Tree Structure" detail="Select any node to inspect its rule and class distribution. Drag the node information card out of the way to reveal more of the tree." /><div className="structure-view-grid"><TreeDiagram nodes={result.tree} onSelect={setSelectedNode} selectedNode={selectedNode} /><DraggableNodeInformation node={selectedNode || result.tree[0]} classes={result.class_names} task={result.task} criterion={result.complexity.requested_criterion} /></div></section>
             )}
 
             {section === "importance" && (
               <section className="panel focused-panel"><SectionHeading eyebrow="MODEL EXPLANATION" title="Feature Importance" detail="Impurity-based importance measures how much each feature contributes to reducing split impurity." /><FeatureBars items={result.feature_importance} /></section>
             )}
 
-            {section === "performance" && (result.task === "regression" ? <RegressionPerformance result={result} /> : <PerformanceReport result={result} />)}
-            {section === "learning" && <section className="panel focused-panel"><SectionHeading eyebrow="MODEL DIAGNOSTICS" title="Learning Curve" detail={`Training and held-out validation ${result.task === "regression" ? "R²" : "accuracy"} as the training set grows.`} /><LearningCurve points={result.learning_curve} task={result.task} /></section>}
-            {section === "confusion" && (result.task === "regression" ? <RegressionPerformance result={result} /> : <section className="panel focused-panel"><SectionHeading eyebrow="CLASSIFICATION" title="Confusion Matrix" detail="Rows are actual classes; columns are model predictions on the held-out test split." /><ConfusionMatrix result={result} /></section>)}
-
-            {section === "prediction" && (
-              <section className="panel focused-panel"><SectionHeading eyebrow="SINGLE-ROW EXPLANATION" title="Prediction Path" detail="Choose a dataset row to replay each decision rule from the root to its prediction." /><div className="prediction-controls"><label>Dataset row<select value={predictionRowIndex} onChange={(event) => setPredictionRowIndex(event.target.value)}>{result.dataset.rows_data.map((row, index) => <option value={index} key={index}>Row {index + 1} · {String(row[result.dataset.target])}</option>)}</select></label><button className="primary-button" type="button" onClick={tracePrediction} disabled={predictionLoading}>{predictionLoading ? "Tracing…" : "Trace prediction"}</button></div>{prediction && <div className="prediction-path"><div className="prediction-result"><span>Predicted class</span><strong>{prediction.prediction_name}</strong><small>{prediction.path.length} steps</small></div>{prediction.path.map((step, index) => <article className="path-step" key={`${step.node_id}-${index}`}><span className="path-step-number">{index + 1}</span><div><strong>{step.type === "leaf" ? `Leaf prediction: ${step.prediction_name}` : `${step.feature} ${step.operator} ${Number(step.threshold).toPrecision(4)}`}</strong>{step.type === "split" && <p>Value {Number(step.value).toPrecision(4)} → follow the <b>{step.branch}</b> branch.</p>}</div></article>)}</div>}</section>
+            {section === "performance" && (
+              <>
+                <PerformanceSummary result={result} />
+                {isRegression ? <RegressionPerformance result={result} /> : <><PerformanceReport result={result} /><ThresholdCurves curves={result.threshold_curves} /></>}
+              </>
             )}
+            {section === "learning" && <section className="panel focused-panel learning-panel"><SectionHeading eyebrow="MODEL DIAGNOSTICS" title="Learning Curve" detail={`Training and held-out validation ${result.task === "regression" ? "R²" : "accuracy"} as the training set grows.`} /><LearningCurve points={result.learning_curve} task={result.task} /><DepthComparison key={result.model_id} result={result} TreeDiagram={TreeDiagram} /></section>}
+            {section === "confusion" && !isRegression && (
+              <section className="panel focused-panel">
+                <SectionHeading eyebrow="CLASSIFICATION" title="Confusion Matrix" detail="Rows are actual classes. Columns are model predictions. Select a cell to inspect its held-out rows." />
+                <ConfusionMatrix key={result.model_id} result={result} onInspect={inspectRow} />
+              </section>
+            )}
+            {section === "regression" && isRegression && <RegressionDiagnostics key={result.model_id} result={result} onInspect={inspectRow} />}
+            {section === "prediction" && <PredictionLab key={result.model_id + "-" + predictionRowIndex} result={result} rowIndex={predictionRowIndex} onRowChange={setPredictionRowIndex} />}
 
             {section === "dataset" && <DatasetReport result={result} />}
             {section === "hyperparameters" && <HyperparameterReport
@@ -917,7 +878,7 @@ function App() {
               classWeight={classWeight} setClassWeight={setClassWeight}
               minImpurityDecrease={minImpurityDecrease} setMinImpurityDecrease={setMinImpurityDecrease}
               ccpAlpha={ccpAlpha} setCcpAlpha={setCcpAlpha}
-              features={plotFeatures}
+              features={plotFeatures} numericFeatures={numericFeatures} onFeatureChange={updatePlotFeature}
             />}
             </>}
           </>
@@ -927,7 +888,11 @@ function App() {
   );
 }
 
-function DataPreparation({ file, preview, target, setTarget, strategy, setStrategy, onChooseFile, onTrain, loading, existingResult }) {
+function DataPreparation({
+  file, selectedDataset, onSelectDataset, onUpload, modelType, onModelTypeChange,
+  preview, target, setTarget, strategy, setStrategy, onTrain, loading, existingResult,
+}) {
+  const uploadInput = useRef(null);
   const missingByColumn = preview.headers.map((column) => ({
     column,
     missing: preview.rows.filter((row) => isMissingCsvCell(row[column])).length,
@@ -936,10 +901,27 @@ function DataPreparation({ file, preview, target, setTarget, strategy, setStrate
   const missingCells = missingByColumn.reduce((sum, column) => sum + column.missing, 0);
   return (
     <section className="panel focused-panel preparation-page">
-      <SectionHeading eyebrow="DATA QUALITY" title="Prepare your CSV" detail="Review missing values, choose how to fill feature columns, then train with the cleaned dataset." />
+      <SectionHeading title="Choose and prepare a dataset" detail="Load a sample or upload a CSV, then review the target and missing values." />
+      <div className="imputation-controls dataset-source-controls">
+        <label>Built-in dataset
+          <select value={selectedDataset} disabled={loading} onChange={(event) => onSelectDataset(event.target.value)}>
+            <option value="iris">Iris · classification</option>
+            <option value="house-prices">House prices · regression</option>
+            {selectedDataset === "custom" && <option value="custom" disabled>Uploaded CSV</option>}
+          </select>
+        </label>
+        <label>Tree task
+          <select value={modelType} onChange={(event) => onModelTypeChange(event.target.value)}>
+            <option value="auto">Auto-detect</option>
+            <option value="classification">Classification</option>
+            <option value="regression">Regression</option>
+          </select>
+        </label>
+      </div>
       <div className="preparation-upload-row">
         <div><strong>{file?.name || "No CSV selected"}</strong><p>{preview.rows.length ? `${preview.rows.length} rows · ${preview.headers.length} columns` : "Upload a CSV file to inspect its missing values."}</p></div>
-        <button className="secondary-button" type="button" onClick={onChooseFile}>Choose CSV</button>
+        <input ref={uploadInput} hidden type="file" accept=".csv,text/csv" onChange={onUpload} />
+        <button className="secondary-button" type="button" onClick={() => uploadInput.current?.click()} disabled={loading}>Upload CSV</button>
       </div>
       {preview.headers.length > 0 && <>
         <div className="preparation-summary-grid">
@@ -969,15 +951,17 @@ function DataPreparation({ file, preview, target, setTarget, strategy, setStrate
   );
 }
 
-function NodeInformation({ node, classes, showTitle = true }) {
+function NodeInformation({ node, classes, task, criterion = "gini", showTitle = true }) {
   if (!node) return null;
   return (
     <aside className="node-information">
       {showTitle && <h3>Node Information</h3>}
       <div className="node-rule"><span>Selected node · {node.id}</span><strong>{node.is_leaf ? node.prediction_name : `${node.feature} ≤ ${Number(node.threshold).toPrecision(4)}`}</strong></div>
-      <dl><div><dt>Gini impurity</dt><dd>{Number(node.gini).toFixed(3)}</dd></div><div><dt>Samples</dt><dd>{node.samples}</dd></div><div><dt>Prediction</dt><dd>{node.prediction_name}</dd></div></dl>
+      <dl><div><dt>{criterion.replaceAll("_", " ")} impurity</dt><dd>{Number(node.gini).toFixed(3)}</dd></div><div><dt>Samples</dt><dd>{node.samples}</dd></div><div><dt>Prediction</dt><dd>{node.prediction_name}</dd></div></dl>
+      {task !== "regression" && <>
       <h4>Class distribution</h4>
       {node.class_distribution.map((count, index) => <div className="distribution-row" key={classes[index]}><span>{classes[index]}</span><div><i style={{ width: `${node.samples ? (count / node.samples) * 100 : 0}%`, background: CLASS_COLORS[index % CLASS_COLORS.length] }} /></div><strong>{count}</strong></div>)}
+      </>}
     </aside>
   );
 }
@@ -986,6 +970,25 @@ function RegressionPerformance({ result }) {
   const metrics = result.metrics;
   const items = [["R² score", metrics.r2], ["Mean absolute error", metrics.mae], ["Root mean squared error", metrics.rmse], ["Training R²", metrics.train_r2], ["Validation R²", metrics.validation_r2]];
   return <section className="panel focused-panel"><SectionHeading eyebrow="REGRESSION METRICS" title="Numeric target performance" detail="R² explains variance captured; MAE and RMSE are in the target's original units." /><div className="metric-detail-grid">{items.map(([name, value]) => <article className="metric-detail-card" key={name}><span>{name}</span><strong>{Number(value).toFixed(3)}</strong></article>)}</div><p className="table-footnote">Lower MAE/RMSE is better. Compare validation R² with training R² to check for overfitting.</p></section>;
+}
+
+function PerformanceSummary({ result }) {
+  return (
+    <section className="metric-strip" aria-label="Model performance summary">
+      {result.task === "regression" ? <>
+        <MetricCard numeric title="R² score" value={result.metrics.r2} icon="✦" tone="green" />
+        <MetricCard numeric title="MAE" detail="Target units" value={result.metrics.mae} icon="↔" tone="blue" />
+        <MetricCard numeric title="RMSE" detail="Target units" value={result.metrics.rmse} icon="⌁" tone="purple" />
+        <MetricCard numeric title="Validation R²" value={result.metrics.validation_r2} icon="↗" tone="orange" />
+      </> : <>
+        <MetricCard title="Accuracy" value={result.metrics.accuracy} icon="✦" tone="green" />
+        <MetricCard title="Precision" value={result.metrics.precision} icon="▥" tone="blue" />
+        <MetricCard title="Recall" value={result.metrics.recall} icon="↗" tone="purple" />
+        <MetricCard title="F1 Score" value={result.metrics.f1} icon="↗" tone="orange" />
+      </>}
+      <MetricCard title="Training Time" value={result.metrics.training_time_ms} icon="◷" tone="red" time />
+    </section>
+  );
 }
 
 function PerformanceReport({ result }) {
@@ -1062,10 +1065,12 @@ function TreeControls({
       </div>
       <details className="tree-advanced-controls" open>
         <summary>More parameters</summary>
-        <label>Split criterion<select value={criterion} onChange={(event) => setCriterion(event.target.value)}>{result.task === "regression" ? <><option value="squared_error">Squared error</option><option value="friedman_mse">Friedman MSE</option><option value="absolute_error">Absolute error</option><option value="poisson">Poisson</option></> : <><option value="gini">Gini</option><option value="entropy">Entropy</option><option value="log_loss">Log loss</option></>}</select></label>
-        <label>Split strategy<select value={splitter} onChange={(event) => setSplitter(event.target.value)}><option value="best">Best</option><option value="random">Random</option></select></label>
-        <label>Features per split<select value={maxFeatures} onChange={(event) => setMaxFeatures(event.target.value)}><option value="all">All features</option><option value="sqrt">Square root</option><option value="log2">Log₂</option></select></label>
-        {result.task !== "regression" && <label>Class weighting<select value={classWeight} onChange={(event) => setClassWeight(event.target.value)}><option value="none">None</option><option value="balanced">Balanced</option></select></label>}
+        <div className="tree-advanced-fields">
+          <label>Split criterion<select value={criterion} onChange={(event) => setCriterion(event.target.value)}>{result.task === "regression" ? <><option value="squared_error">Squared error</option><option value="friedman_mse">Friedman MSE</option><option value="absolute_error">Absolute error</option><option value="poisson">Poisson</option></> : <><option value="gini">Gini</option><option value="entropy">Entropy</option><option value="log_loss">Log loss</option></>}</select></label>
+          <label>Split strategy<select value={splitter} onChange={(event) => setSplitter(event.target.value)}><option value="best">Best</option><option value="random">Random</option></select></label>
+          <label>Features per split<select value={maxFeatures} onChange={(event) => setMaxFeatures(event.target.value)}><option value="all">All features</option><option value="sqrt">Square root</option><option value="log2">Log₂</option></select></label>
+          {result.task !== "regression" && <label>Class weighting<select value={classWeight} onChange={(event) => setClassWeight(event.target.value)}><option value="none">None</option><option value="balanced">Balanced</option></select></label>}
+        </div>
       </details>
       <button className="primary-button tree-apply-button" type="button" onClick={() => onTrain()} disabled={!file || loading}>{loading ? "Training…" : changed ? "Apply settings & retrain" : "Retrain model"}</button>
       {features.length > 0 && <p className="tree-control-features">Selected features: {features.slice(0, 3).join(", ")}</p>}
@@ -1073,7 +1078,7 @@ function TreeControls({
   );
 }
 
-function HyperparameterReport({ result, ...controlProps }) {
+function HyperparameterReport({ result, numericFeatures, onFeatureChange, ...controlProps }) {
   const config = result.complexity;
   const items = [
     ["Maximum depth (configured)", config.requested_max_depth], ["Tree depth (actual)", config.actual_depth],
@@ -1097,7 +1102,21 @@ function HyperparameterReport({ result, ...controlProps }) {
     "Minimum impurity decrease": "Requires a split to improve purity by at least this amount.",
     "Cost-complexity pruning alpha": "A larger alpha penalizes complexity and prunes more branches.",
   };
-  return <section className="panel focused-panel"><SectionHeading eyebrow="TREE CONTROLS" title="Hyperparameters" detail="Customize numeric settings with sliders and fine-tune split options. Apply changes to train a new tree." /><TreeControls result={result} {...controlProps} /><div className="hyperparameter-grid">{items.map(([name, value]) => <article className="hyperparameter-card" key={name}><span>{name}</span><strong>{value ?? "—"}</strong>{descriptions[name] && <small>{descriptions[name]}</small>}</article>)}</div><p className="table-footnote">The random seed is fixed at 42 for reproducible comparisons. {result.task === "regression" ? "R² is higher-is-better; MAE and RMSE are lower-is-better." : "Validation accuracy is a held-out estimate, not a guarantee of future performance."}</p></section>;
+  return <section className="panel focused-panel"><SectionHeading eyebrow="TREE CONTROLS" title="Hyperparameters" detail="Customize numeric settings with sliders and fine-tune split options. Apply changes to train a new tree." /><section className="hyperparameter-features">
+      <h3>Plot features</h3>
+      {numericFeatures.length ? (
+        <div className="surface-control-strip">
+          {["X axis", "Y axis", "Z axis"].map((label, axis) => (
+            <label key={label}>{label}
+              <select value={controlProps.features[axis] || ""} onChange={(event) => onFeatureChange(axis, event.target.value)}>
+                {!controlProps.features[axis] && <option value="" disabled>Select a feature</option>}
+                {numericFeatures.map((feature) => <option key={feature}>{feature}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
+      ) : <p className="table-footnote">This dataset has no numeric features to plot.</p>}
+    </section><TreeControls result={result} {...controlProps} /><div className="hyperparameter-grid">{items.map(([name, value]) => <article className="hyperparameter-card" key={name}><span>{name}</span><strong>{value ?? "—"}</strong>{descriptions[name] && <small>{descriptions[name]}</small>}</article>)}</div><p className="table-footnote">The random seed is fixed at 42 for reproducible comparisons. {result.task === "regression" ? "R² is higher-is-better; MAE and RMSE are lower-is-better." : "Validation accuracy is a held-out estimate, not a guarantee of future performance."}</p></section>;
 }
 
 function DecisionTreeGuide({ maxDepth, setMaxDepth, result, file, loading, onTrain }) {
@@ -1128,9 +1147,9 @@ function DecisionTreeGuide({ maxDepth, setMaxDepth, result, file, loading, onTra
       </section>
 
       {result && <div className="guide-model-snapshot">
-        <article><span>Training accuracy</span><strong>{(result.complexity.train_accuracy * 100).toFixed(1)}%</strong></article>
-        <article><span>Validation accuracy</span><strong>{(result.complexity.validation_accuracy * 100).toFixed(1)}%</strong></article>
-        <article><span>Generalization gap</span><strong>{(result.complexity.generalization_gap * 100).toFixed(1)}%</strong></article>
+        <article><span>{result.task === "regression" ? "Training R²" : "Training accuracy"}</span><strong>{result.task === "regression" ? result.metrics.train_r2.toFixed(3) : percent(result.complexity.train_accuracy)}</strong></article>
+        <article><span>{result.task === "regression" ? "Held-out R²" : "Held-out accuracy"}</span><strong>{result.task === "regression" ? result.metrics.validation_r2.toFixed(3) : percent(result.complexity.validation_accuracy)}</strong></article>
+        <article><span>Generalization gap</span><strong>{result.task === "regression" ? (result.metrics.train_r2 - result.metrics.validation_r2).toFixed(3) : percent(result.complexity.generalization_gap)}</strong></article>
         <article><span>Current leaves</span><strong>{result.complexity.leaf_count}</strong></article>
       </div>}
 
@@ -1149,7 +1168,7 @@ function DecisionTreeGuide({ maxDepth, setMaxDepth, result, file, loading, onTra
         <article className="guide-card">
           <span className="guide-card-number">03</span><h3>How a prediction is made</h3>
           <p>A row starts at the root. For a rule such as <code>Study_Hours ≤ 3.85</code>, the row’s value is compared with 3.85. It follows the True or False edge and repeats until it reaches a leaf. In classification, the leaf predicts its most common training class; in regression, it predicts a numeric summary of the leaf’s training targets.</p>
-          <p>Use <b>Prediction</b> in the navigation to trace a particular dataset row, see each comparison, and inspect the final result. A model prediction is not a causal explanation: the path describes how this fitted tree reached its answer, not why the feature caused that outcome.</p>
+          <p>Use <b>What-if Prediction</b> to trace a row, change inputs, and see which branch changes. A model prediction is not a causal explanation: the path describes how this fitted tree reached its answer, not why the feature caused that outcome.</p>
         </article>
         <article className="guide-card">
           <span className="guide-card-number">04</span><h3>Depth, overfitting, and generalization</h3>
@@ -1160,22 +1179,23 @@ function DecisionTreeGuide({ maxDepth, setMaxDepth, result, file, loading, onTra
         <article className="guide-card">
           <span className="guide-card-number">05</span><h3>Use each visualization for a different question</h3>
           <ul>
-            <li><b>Overview:</b> a quick model summary and compact comparison of boundary, importance, confusion matrix, and learning curve.</li>
+            <li><b>Performance:</b> held-out scores. Use the individual Explore and Evaluate pages for the charts.</li>
             <li><b>3D Tree:</b> orbit the fitted tree, zoom, and double-click nodes for inspection.</li>
             <li><b>3D Surface:</b> explore predicted regions in three selected numeric features; observed samples are shown over the regions.</li>
             <li><b>3D Scatter:</b> examine the same selected feature axes, colored by the observed target class.</li>
             <li><b>2D Decision Boundary:</b> see predicted classes across two features while points show observed rows. Other features are held at representative values for the projection.</li>
             <li><b>Feature Importance:</b> compare each feature’s accumulated contribution to impurity reduction. It is model-specific and does not prove causation.</li>
             <li><b>Confusion Matrix:</b> rows are actual classes and columns are predictions; diagonal cells are correct, off-diagonal cells show which classes are confused.</li>
+            <li><b>Regression Diagnostics:</b> compare actual versus predicted values and inspect unusually large residuals.</li>
             <li><b>Learning Curve / Performance:</b> review training-vs-validation behavior and class-level metrics. Scores describe the evaluation split, not a guarantee of future performance.</li>
           </ul>
         </article>
         <article className="guide-card">
           <span className="guide-card-number">06</span><h3>A reliable workflow in this app</h3>
           <ol>
-            <li>Open <b>Data Preparation</b>, upload a CSV, confirm the target, and inspect missing cells. Choose mean, median, or mode imputation for numeric feature gaps; categorical gaps use mode.</li>
-            <li>Set tree depth, minimum samples per leaf, and pruning alpha in the left panel. Select the target column and ensure it is not being used as a feature.</li>
-            <li>Choose <b>Update Visualization</b> to fit the model. The page’s tree and scores update only after training finishes.</li>
+            <li>Open <b>Dataset</b>, upload a CSV, confirm the target, and inspect missing cells. Choose mean, median, or mode imputation for numeric feature gaps; categorical gaps use mode.</li>
+            <li>Train the selected dataset, then open Hyperparameters to adjust depth, minimum samples per leaf, and pruning alpha.</li>
+            <li>Choose <b>Apply settings &amp; retrain</b> to fit the model. The page’s tree and scores update only after training finishes.</li>
             <li>Start with a shallow tree and inspect its rules. Increase depth in small increments, retrain, then compare validation performance and tree size.</li>
             <li>Use the confusion matrix to identify class-specific errors and the prediction trace to understand individual row paths.</li>
             <li>Check that the evaluation is appropriate for the problem. Avoid leakage from future information, IDs, or features that encode the answer.</li>
